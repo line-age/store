@@ -153,9 +153,133 @@ BEGIN
     RETURN n;
 END $$;
 
+-- Keeping the rows current ------------------------------------------------------------------
+--
+-- Once per transaction, at commit, every drawn section the transaction's writes reach is
+-- rebuilt whole. Row by row would be wrong: a line traced as gone becomes a removal only
+-- when its `map_omits` citation is written, after its claims, and a split writes a piece's
+-- route before its link. At commit, a correction's two writes are also done once.
+--
+-- Row triggers only note the features a write touched. The first firing of the deferred
+-- trigger at commit takes every noted feature of the transaction, and later firings find
+-- none left.
+
+CREATE UNLOGGED TABLE store.section_attribute_touched (
+    txid       bigint NOT NULL DEFAULT txid_current(),
+    feature_id uuid NOT NULL,
+    PRIMARY KEY (txid, feature_id)
+);
+
+CREATE FUNCTION store.section_attribute_note(features uuid[]) RETURNS void
+LANGUAGE sql AS $$
+    INSERT INTO store.section_attribute_touched (feature_id)
+    SELECT DISTINCT f FROM unnest(features) f WHERE f IS NOT NULL
+    ON CONFLICT DO NOTHING
+$$;
+
+CREATE FUNCTION store.section_attribute_note_claim() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' THEN
+        PERFORM store.section_attribute_note(ARRAY[OLD.feature_id, NEW.feature_id]);
+    ELSE
+        PERFORM store.section_attribute_note(ARRAY[NEW.feature_id]);
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER section_attribute_note AFTER INSERT OR UPDATE OF status, feature_id ON store.claim
+    FOR EACH ROW EXECUTE FUNCTION store.section_attribute_note_claim();
+
+-- A `map_omits` citation makes a feature a removal; no other citation changes a row.
+CREATE FUNCTION store.section_attribute_note_citation() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM store.section_attribute_note(ARRAY(SELECT feature_id FROM store.claim WHERE id = NEW.claim_id));
+    RETURN NULL;
+END $$;
+CREATE TRIGGER section_attribute_note AFTER INSERT ON store.claim_citation
+    FOR EACH ROW WHEN (NEW.role = 'map_omits') EXECUTE FUNCTION store.section_attribute_note_citation();
+
+-- A merge or split touches both ends; a membership only its section, so a move never
+-- rebuilds every section of either line.
+CREATE FUNCTION store.section_attribute_note_link() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.relation = 'part_of' THEN
+        PERFORM store.section_attribute_note(ARRAY[NEW.from_feature_id]);
+    ELSE
+        PERFORM store.section_attribute_note(ARRAY[NEW.from_feature_id, NEW.to_feature_id]);
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER section_attribute_note AFTER INSERT OR UPDATE OF status ON store.feature_link
+    FOR EACH ROW WHEN (NEW.relation IN ('same_as', 'split_into', 'part_of'))
+    EXECUTE FUNCTION store.section_attribute_note_link();
+
+-- The sections whose rows a feature's claims reach: the feature itself if a section, and
+-- every section that takes its claims through confirmed `same_as` and `split_into`.
+CREATE FUNCTION store.section_attribute_reach(features uuid[]) RETURNS uuid[]
+LANGUAGE sql STABLE AS $$
+    WITH RECURSIVE down (feature_id, depth) AS (
+        SELECT f, 0 FROM unnest(features) f
+        UNION
+        SELECT l.to_feature_id, d.depth + 1
+        FROM down d
+        JOIN store.feature_link l ON l.from_feature_id = d.feature_id
+            AND l.relation IN ('same_as', 'split_into') AND l.status = 'confirmed'
+        WHERE d.depth < 20
+    )
+    SELECT coalesce(array_agg(DISTINCT d.feature_id ORDER BY d.feature_id), '{}')
+    FROM down d JOIN store.section s ON s.feature_id = d.feature_id
+$$;
+
+CREATE FUNCTION store.section_attribute_upkeep() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    touched  uuid[];
+    sections uuid[];
+BEGIN
+    WITH taken AS (
+        DELETE FROM store.section_attribute_touched WHERE txid = txid_current() RETURNING feature_id
+    )
+    SELECT array_agg(feature_id ORDER BY feature_id) INTO touched FROM taken;
+    IF touched IS NULL THEN
+        RETURN NULL;
+    END IF;
+    -- Lock before reading, in id order, so two transactions that reach the same section
+    -- take turns: the second rebuilds after the first commits and sees its claims. Each
+    -- statement after a lock reads what committed while it waited.
+    PERFORM 1 FROM store.feature WHERE id = ANY (touched) ORDER BY id FOR NO KEY UPDATE;
+    -- every member of a line whose own claims changed, and what takes their claims
+    sections := store.section_attribute_reach(touched || ARRAY(
+        SELECT l.from_feature_id FROM store.feature_link l
+        WHERE l.to_feature_id = ANY (touched) AND l.relation = 'part_of' AND l.status = 'confirmed'));
+    -- the sections reached, and the line each section touched is in now
+    PERFORM 1 FROM store.feature
+    WHERE id = ANY (sections || ARRAY(
+              SELECT l.to_feature_id FROM store.feature_link l
+              WHERE l.from_feature_id = ANY (touched) AND l.relation = 'part_of' AND l.status = 'confirmed'))
+      AND NOT id = ANY (touched)
+    ORDER BY id FOR NO KEY UPDATE;
+    PERFORM store.section_attribute_rebuild(sections);
+    RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER section_attribute_upkeep AFTER INSERT ON store.section_attribute_touched
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION store.section_attribute_upkeep();
+
+-- Filled after the triggers exist, in the same transaction, so no write can land between
+-- the fill and the upkeep.
 SELECT store.section_attribute_rebuild(NULL);
 
 -- migrate:down
 
-DROP FUNCTION store.section_attribute_rebuild, store.section_attribute_rows, store.section_attribute_kept;
+DROP TRIGGER section_attribute_note ON store.claim;
+DROP TRIGGER section_attribute_note ON store.claim_citation;
+DROP TRIGGER section_attribute_note ON store.feature_link;
+DROP TABLE store.section_attribute_touched;
+DROP FUNCTION store.section_attribute_upkeep, store.section_attribute_reach, store.section_attribute_note_link,
+              store.section_attribute_note_citation, store.section_attribute_note_claim,
+              store.section_attribute_note;
+DROP FUNCTION store.section_attribute_rebuild, store.section_attribute_rows;
 DROP TABLE store.section_attribute;
+DROP FUNCTION store.section_attribute_kept;

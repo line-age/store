@@ -44,19 +44,23 @@ def undated(api, feature, attribute, value):
     return str(r["ids"]["k"])
 
 
+ROWS = """SELECT attribute_key, coalesce(value_text, trim_scale(value_num)::text || coalesce(' ' || value_unit, ''))
+                 AS value, trim_scale(value_norm) AS norm,
+                 lower(seen) AS seen_from, upper(seen) - 1 AS seen_to,
+                 lower(may_hold) AS from, upper(may_hold) - 1 AS to, isempty(may_hold) AS never,
+                 conflict, claim_id::text, inherited, from_line
+          FROM {source}
+          WHERE section_id = %s AND (%s::text IS NULL OR attribute_key = %s)
+          ORDER BY attribute_key, value, seen_from NULLS FIRST, claim_id"""
+
+
 def kept(sql, s, attribute=None):
-    """What store keeps for a section, by value, with its ranges as first and last day."""
-    out = sql.execute(
-        """SELECT attribute_key, coalesce(value_text, trim_scale(value_num)::text || coalesce(' ' || value_unit, ''))
-                  AS value, trim_scale(value_norm) AS norm,
-                  lower(seen) AS seen_from, upper(seen) - 1 AS seen_to,
-                  lower(may_hold) AS from, upper(may_hold) - 1 AS to, isempty(may_hold) AS never,
-                  conflict, claim_id, inherited, from_line
-           FROM store.section_attribute_rows(ARRAY[%s::uuid])
-           WHERE %s::text IS NULL OR attribute_key = %s
-           ORDER BY attribute_key, value, seen_from NULLS FIRST""", (s, attribute, attribute)).fetchall()
-    for r in out:
-        r["claim_id"] = str(r["claim_id"])
+    """What store keeps for a section, by value, with its ranges as first and last day,
+    after checking it is what a rebuild would give."""
+    args = (s, attribute, attribute)
+    out = sql.execute(ROWS.format(source="store.section_attribute"), args).fetchall()
+    assert out == sql.execute(ROWS.format(source="store.section_attribute_rows(ARRAY[%s::uuid])"),
+                              (s, *args)).fetchall()
     return out
 
 
@@ -286,3 +290,148 @@ def test_split_pieces_take_the_parents_claims_and_line(api, sql):
     for piece in (out["ended_section_id"], out["continuing_section_id"]):
         assert values(sql, str(piece), "diameter") == ["16 in"]
         assert values(sql, str(piece), "operator") == ["Acme Pipe Co."]
+
+
+# Kept current as claims and links change ------------------------------------------------------
+
+def test_accepting_adds_a_row_and_rejecting_takes_it_away(api, sql):
+    s = section(api["ann"])
+    k = fact(api["cite"], s, "operator", "Acme Pipe Co.")
+    assert values(sql, s, "operator") == []
+    api["ann"].post(f"/claims/{k}/reviews", {"verdict": "accept"})
+    assert values(sql, s, "operator") == ["Acme Pipe Co."]
+    api["ann"].post(f"/claims/{k}/reviews", {"verdict": "reject"})
+    assert values(sql, s, "operator") == []
+
+
+def test_correcting_a_size_clears_the_disagreement(api, sql):
+    s = section(api["ann"])
+    small = fact(api["ann"], s, "diameter", 6, by("1910"), value_unit="in")
+    fact(api["ann"], s, "diameter", 20, by("1925"), value_unit="in")
+    assert {r["conflict"] for r in kept(sql, s, "diameter")} == {True}
+    api["bob"].post(f"/claims/{small}/reviews", {
+        "verdict": "correct", "replacement": {"value_num": 20, "value_unit": "in"}})
+    assert [(r["value"], r["conflict"]) for r in kept(sql, s, "diameter")] == [("20 in", False), ("20 in", False)]
+
+
+def test_rejecting_a_sections_own_operator_brings_its_lines_back(api, sql):
+    s, ln = section(api["ann"]), new_line(api["ann"])
+    join(api["ann"], s, ln)
+    fact(api["ann"], ln, "operator", "Acme Pipe Co.")
+    own = fact(api["ann"], s, "operator", "Delta Gas Co.")
+    assert values(sql, s, "operator") == ["Delta Gas Co."]
+    api["ann"].post(f"/claims/{own}/reviews", {"verdict": "reject"})
+    assert [(r["value"], r["from_line"]) for r in kept(sql, s, "operator")] == [("Acme Pipe Co.", True)]
+
+
+def test_a_lines_operator_reaches_its_sections_and_a_move_swaps_it(api, sql):
+    s, p, q = section(api["ann"]), new_line(api["ann"]), new_line(api["ann"])
+    join(api["ann"], s, p)
+    fact(api["ann"], p, "operator", "Acme Pipe Co.")
+    fact(api["ann"], q, "operator", "Delta Gas Co.")
+    assert values(sql, s, "operator") == ["Acme Pipe Co."]
+    old = sql.execute("SELECT id FROM store.feature_link WHERE from_feature_id = %s AND to_feature_id = %s",
+                      (s, p)).fetchone()["id"]
+    api["ann"].post("/bundles", {"reviews": [{"link": str(old), "verdict": "reject"}],
+                                 "links": [{"from": s, "to": q, "relation": "part_of", "status": "confirmed"}]})
+    assert values(sql, s, "operator") == ["Delta Gas Co."]
+
+
+def test_a_tools_line_operator_reaches_no_section_until_accepted(api, sql):
+    a, b, own, ln = section(api["ann"]), section(api["ann"]), section(api["ann"]), new_line(api["ann"])
+    for s in (a, b, own):
+        join(api["ann"], s, ln)
+    fact(api["ann"], own, "operator", "Delta Gas Co.")
+    k = fact(api["cite"], ln, "operator", "Acme Pipe Co.")
+    assert values(sql, a, "operator") == [] and values(sql, b, "operator") == []
+    api["ann"].post(f"/claims/{k}/reviews", {"verdict": "accept"})
+    assert values(sql, a, "operator") == ["Acme Pipe Co."] == values(sql, b, "operator")
+    assert values(sql, own, "operator") == ["Delta Gas Co."]
+
+
+def test_moving_one_section_rewrites_only_its_rows(api, sql):
+    stay, move, p, q = section(api["ann"]), section(api["ann"]), new_line(api["ann"]), new_line(api["ann"])
+    join(api["ann"], stay, p)
+    join(api["ann"], move, p)
+    fact(api["ann"], p, "operator", "Acme Pipe Co.")
+
+    def row_versions(s):
+        return {r["ctid"] for r in sql.execute("SELECT ctid::text FROM store.section_attribute WHERE section_id = %s",
+                                               (s,)).fetchall()}
+
+    before = row_versions(stay)
+    old = sql.execute("SELECT id FROM store.feature_link WHERE from_feature_id = %s AND to_feature_id = %s",
+                      (move, p)).fetchone()["id"]
+    api["ann"].post("/bundles", {"reviews": [{"link": str(old), "verdict": "reject"}],
+                                 "links": [{"from": move, "to": q, "relation": "part_of", "status": "confirmed"}]})
+    assert row_versions(stay) == before
+    assert values(sql, move, "operator") == []
+
+
+@pytest.mark.parametrize("keep", ["to", "from"])
+def test_confirming_a_merge_moves_the_claims_to_the_one_kept(api, sql, keep):
+    a, b = section(api["ann"]), section(api["ann"])
+    fact(api["ann"], a, "operator", "Acme Pipe Co.")
+    link = api["trace"].post("/bundles", {"links": [{"ref": "l", "from": a, "to": b, "relation": "same_as",
+                                                     "score": 0.9}]})["ids"]["l"]
+    api["ann"].post(f"/links/{link}/reviews", {"verdict": "confirm", "keep": keep})
+    gone, kept_one = (a, b) if keep == "to" else (b, a)
+    assert kept(sql, gone) == []
+    assert values(sql, kept_one, "operator") == ["Acme Pipe Co."]
+    assert {r["attribute_key"] for r in kept(sql, kept_one)} == {"operator", "status"}
+
+
+def test_a_bundle_writing_the_size_before_the_route_keeps_the_size(api, sql):
+    s37 = sheet(api["ann"], 1937, SHEET_1937)
+    r = api["ann"].post("/bundles", {
+        "citations": [{"ref": "c", "source": s37}],
+        "features": [{"ref": "f", "kind": "section", "network": "gas"}],
+        "claims": [
+            {"feature": "f", "attribute": "diameter", "value_num": 8, "value_unit": "in",
+             "citations": [{"citation": "c", "role": "states"}]},
+            {"feature": "f", "attribute": "route", "value_geom": line(HOBBS, JAL),
+             "citations": [{"citation": "c", "role": "map_shows"}]}]})
+    assert values(sql, str(r["ids"]["f"]), "diameter") == ["8 in"]
+
+
+def test_a_rejected_route_takes_every_row_and_a_new_one_brings_them_back(api, sql):
+    s = section(api["ann"])
+    fact(api["ann"], s, "diameter", 8, value_unit="in")
+    route = sql.execute("SELECT id FROM store.claim WHERE feature_id = %s AND attribute_key = 'route'",
+                        (s,)).fetchone()["id"]
+    api["ann"].post(f"/claims/{route}/reviews", {"verdict": "reject"})
+    assert kept(sql, s) == []
+    cite = sql.execute("SELECT citation_id FROM store.claim_citation WHERE claim_id = %s", (route,)).fetchone()
+    api["ann"].post("/bundles", {"claims": [{"feature": s, "attribute": "route", "value_geom": line(HOBBS, MID),
+                                             "citations": [{"citation": str(cite["citation_id"]),
+                                                            "role": "map_shows"}]}]})
+    assert {r["attribute_key"] for r in kept(sql, s)} == {"diameter", "status"}
+
+
+def test_a_line_traced_as_gone_written_claim_first_keeps_no_rows(api, sql):
+    """The decommissioned claim is written, then the citation that makes it a removal."""
+    s37, s60 = sheet(api["ann"], 1937, SHEET_1937), sheet(api["ann"], 1960, "1960")
+    r = api["ann"].post("/bundles", {
+        "citations": [{"ref": "c37", "source": s37}, {"ref": "c60", "source": s60}],
+        "features": [{"ref": "rm", "kind": "section", "network": "gas"}],
+        "claims": [
+            {"feature": "rm", "attribute": "route", "value_geom": line(HOBBS, JAL),
+             "citations": [{"citation": "c37", "role": "map_shows"}]},
+            {"feature": "rm", "attribute": "status", "value_text": "decommissioned",
+             "citations": [{"citation": "c60", "role": "map_omits"}]}]})
+    assert kept(sql, str(r["ids"]["rm"])) == []
+
+
+def test_a_status_set_straight_in_the_database_is_followed(api, sql):
+    """As QGIS does: an UPDATE of a claim's status by a mapped role, not through the API."""
+    s = section(api["ann"])
+    k = fact(api["cite"], s, "operator", "Acme Pipe Co.")
+    sql.execute("UPDATE store.claim SET status = 'accepted' WHERE id = %s", (k,))
+    assert values(sql, s, "operator") == ["Acme Pipe Co."]
+
+
+def test_a_claim_moved_to_another_section_moves_its_row(api, sql):
+    a, b = section(api["ann"]), section(api["ann"])
+    k = fact(api["ann"], a, "operator", "Acme Pipe Co.")
+    sql.execute("UPDATE store.claim SET feature_id = %s WHERE id = %s", (b, k))
+    assert values(sql, a, "operator") == [] and values(sql, b, "operator") == ["Acme Pipe Co."]
