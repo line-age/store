@@ -86,10 +86,10 @@ Every write names an agent, or the database refuses it.
 | `POST /claims/{id}/reviews` | accept, reject, or correct with a replacement claim |
 | `POST /links/{id}/reviews` | confirm or reject; confirming `overlaps` splits the section; a confirmed `part_of` may be rejected (a correction) |
 | `POST /citation-requests`, `POST /citation-requests/next`, `POST /citation-requests/{id}/complete` | Ask AI and bulk requests, and `cite`'s queue |
-| `GET /sections` | GeoJSON from `qgis.sections`, by bbox, date and network. With `include=summary` each row also carries the section's accepted claims (raw, newest first, its own and those through confirmed links), cited candidates per attribute, the years of the sheets that show it, once confirmed the year of the sheet that leaves it out, and `traced_by`: the person who asserted its current route (id and name; null for a tool) |
+| `GET /sections` | GeoJSON from `qgis.sections`, by bbox, date and network. With `include=summary` each row also carries the section's accepted claims (raw, newest first, its own and those through confirmed links), cited candidates per attribute, the years of the sheets that show it, once confirmed the year of the sheet that leaves it out, and `traced_by`: the person who asserted its current route (id and name; null for a tool). `has=attribute:value` (repeatable) keeps the sections with that value in what store keeps of them: a quantity in its base unit (`has=diameter:10` also finds 254 mm), with `at` only a value that may have held then, without it any value the section ever had. `sort=attribute`, or `sort=-attribute` for largest first, orders by each section's lowest value, sections whose values disagree or with none last |
 | `GET /features` | features in full: by `ids=a,b` (up to 200, in that order, an unknown id left out), or the features of a `network` or `kind` in id order |
 | `GET /features/{id}` | one feature with its claims, citations, reviews, links and dates; `inherited_claims` are the claims it has through confirmed links, each with `inherited_from` |
-| `GET /missing?attribute=diameter` | drawn sections with no accepted claim for an attribute |
+| `GET /missing?attribute=diameter` | drawn sections with no accepted claim for an attribute, counting their line's name, owner and operator |
 | `GET /links?status=proposed` | links waiting for a person; `network=` keeps those touching that network; each names who asserted it and their kind |
 
 OpenAPI docs are at `/docs` while it runs.

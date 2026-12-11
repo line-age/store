@@ -15,8 +15,11 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from .attributes import ATTRIBUTES, Attribute
+
 __all__ = [
     "AgentIn",
+    "AttributeFilter",
     "Bundle",
     "BundleResult",
     "CitationIn",
@@ -36,6 +39,7 @@ __all__ = [
     "LinkStatus",
     "Network",
     "ReplacementIn",
+    "SectionSort",
     "SourceIn",
     "SourceKind",
 ]
@@ -208,3 +212,53 @@ class CitationRequestDone(BaseModel):
     status: Literal["done", "failed"]
     run: dict[str, Any] | None = None
     error: str | None = None
+
+
+# Reads ------------------------------------------------------------------------------------
+
+
+def _filterable(key: str) -> Attribute:
+    a = ATTRIBUTES.get(key)
+    if a is None or "section" not in a.feature_kinds:
+        raise ValueError(f"no attribute {key} on a section")
+    if a.value_type == "geometry":
+        raise ValueError(f"{key} cannot be filtered or sorted by")
+    return a
+
+
+class AttributeFilter(BaseModel):
+    """`/sections?has=attribute:value`: sections with that value, from store's kept rows. A
+    quantity is a number in its attribute's base unit (diameter in inches), so
+    `diameter:10` also finds 254 mm. With `at`, only values that may have held then."""
+    attribute: str
+    text: str | None = None
+    number: float | None = None
+
+    @classmethod
+    def parse(cls, given: str) -> AttributeFilter:
+        key, sep, value = given.partition(":")
+        if not sep or not value:
+            raise ValueError(f"a filter is attribute:value, not {given!r}")
+        a = _filterable(key)
+        if a.value_type != "quantity":
+            return cls(attribute=key, text=value)
+        try:
+            return cls(attribute=key, number=float(value))
+        except ValueError:
+            raise ValueError(f"{key} is a number{' in ' + a.base_unit if a.base_unit else ''}, not {value!r}") from None
+
+
+class SectionSort(BaseModel):
+    """`/sections?sort=attribute`, or `-attribute` for largest first: by the section's
+    lowest value (in its base unit for a quantity); a section whose values disagree, or
+    that has none, comes last either way."""
+    attribute: str
+    descending: bool = False
+    numeric: bool = False
+
+    @classmethod
+    def parse(cls, given: str) -> SectionSort:
+        key = given.removeprefix("-")
+        a = _filterable(key)
+        return cls(attribute=key, descending=given.startswith("-"), numeric=a.value_type == "quantity")
+

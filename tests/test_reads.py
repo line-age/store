@@ -384,3 +384,143 @@ def test_record_answers_for_studio(api):
     with open(out, "w") as f:
         json.dump({"rows": rows, "links": links, "features": features, "removals": removals},
                   f, indent=1, sort_keys=True)
+
+
+# Finding and sorting sections by what store knows of them -----------------------------------
+
+def found(api, **params):
+    """The section ids `/sections` lists, in its order."""
+    params.setdefault("limit", 10000)
+    out = []
+    for f in api.get("/sections", **params)["features"]:
+        if f["properties"]["section_id"] not in out:
+            out.append(f["properties"]["section_id"])
+    return out
+
+
+def since_1925(api):
+    """A section drawn from 1925, so it is listed for any year after."""
+    from test_section_attributes import fact
+    s = traced(api)
+    fact(api["ann"], s, "status", "operational", began("1925"))
+    return s
+
+
+def test_an_operator_by_year_and_the_one_before_it(api):
+    from test_section_attributes import fact
+    s = since_1925(api)
+    fact(api["ann"], s, "operator", "Acme Pipe Co.", by("1937"))
+    fact(api["ann"], s, "operator", "Delta Gas Co.", by("1945"))
+    acme, delta = "operator:Acme Pipe Co.", "operator:Delta Gas Co."
+    assert s in found(api["ann"], has=acme, at="1930-06-01") and s not in found(api["ann"], has=delta, at="1930-06-01")
+    assert s in found(api["ann"], has=acme, at="1940-06-01") and s in found(api["ann"], has=delta, at="1940-06-01")
+    assert s not in found(api["ann"], has=acme, at="1950-06-01") and s in found(api["ann"], has=delta, at="1950-06-01")
+    # without a year, any value it ever had
+    assert s in found(api["ann"], has=acme) and s in found(api["ann"], has=delta)
+
+
+def test_an_undated_operator_matches_any_year(api):
+    from test_section_attributes import undated
+    s = since_1925(api)
+    undated(api["ann"], s, "operator", "Undated Gas Co.")
+    for year in ("1926", "1960", "1990"):
+        assert s in found(api["ann"], has="operator:Undated Gas Co.", at=f"{year}-01-01")
+
+
+def test_a_lines_operator_finds_its_sections_without_their_own(api):
+    from test_section_attributes import fact, join, new_line
+    bare, own, ln = traced(api), traced(api), new_line(api["ann"])
+    join(api["ann"], bare, ln)
+    join(api["ann"], own, ln)
+    fact(api["ann"], ln, "operator", "Line Gas Co.")
+    fact(api["ann"], own, "operator", "Own Gas Co.")
+    listed = found(api["ann"], has="operator:Line Gas Co.")
+    assert bare in listed and own not in listed
+    assert own in found(api["ann"], has="operator:Own Gas Co.")
+
+
+def test_a_year_before_a_section_was_drawn_lists_it_never(api):
+    from test_section_attributes import fact
+    s = traced(api)                                          # drawn from 1937
+    fact(api["ann"], s, "owner", "Early Gas Co.", began("1920"))
+    assert s not in found(api["ann"], has="owner:Early Gas Co.", at="1930-01-01")
+    assert s in found(api["ann"], has="owner:Early Gas Co.", at="1938-01-01")
+
+
+def test_a_size_matches_in_either_unit_and_when_sizes_disagree(api):
+    from test_section_attributes import fact
+    mm, both, other = traced(api), traced(api), traced(api)
+    fact(api["ann"], mm, "diameter", 254, value_unit="mm")
+    fact(api["ann"], both, "diameter", 10, value_unit="in")
+    fact(api["ann"], both, "diameter", 12, value_unit="in")
+    fact(api["ann"], other, "diameter", 11, value_unit="in")
+    listed = found(api["ann"], has="diameter:10")
+    assert mm in listed and both in listed and other not in listed
+
+
+def test_two_filters_both_hold(api):
+    from test_section_attributes import fact
+    one, two = traced(api), traced(api)
+    for s in (one, two):
+        fact(api["ann"], s, "owner", "Both Gas Co.")
+    fact(api["ann"], one, "diameter", 30, value_unit="in")
+    assert found(api["ann"], has=["owner:Both Gas Co.", "diameter:30"]) == [one]
+
+
+def test_an_owner_from_the_section_and_its_line_lists_it_once(api):
+    from test_section_attributes import fact, join, new_line
+    s, ln = traced(api), new_line(api["ann"])
+    join(api["ann"], s, ln)
+    fact(api["ann"], s, "owner", "Twice Gas Co.")
+    fact(api["ann"], ln, "owner", "Twice Gas Co.")
+    rows = api["ann"].get("/sections", has="owner:Twice Gas Co.", limit=10000)["features"]
+    assert [f["properties"]["section_id"] for f in rows] == [s]
+
+
+def test_sorted_by_size_across_units_disagreeing_and_unknown_last(api):
+    from test_section_attributes import fact
+    big, small_mm, mid, odd, none = (traced(api, network="water") for _ in range(5))
+    fact(api["ann"], big, "diameter", 20, value_unit="in")
+    fact(api["ann"], small_mm, "diameter", 152.4, value_unit="mm")      # 6 in
+    fact(api["ann"], mid, "diameter", 10, value_unit="in")
+    fact(api["ann"], odd, "diameter", 2, value_unit="in")
+    fact(api["ann"], odd, "diameter", 40, value_unit="in")
+    ours = [big, small_mm, mid, odd, none]
+    up = [s for s in found(api["ann"], network="water", sort="diameter") if s in ours]
+    assert up[:3] == [small_mm, mid, big] and set(up[3:]) == {odd, none}
+    down = [s for s in found(api["ann"], network="water", sort="-diameter") if s in ours]
+    assert down[:3] == [big, mid, small_mm] and set(down[3:]) == {odd, none}
+
+
+@pytest.mark.parametrize(("params", "says"), [
+    ({"has": "colour:red"}, "no attribute colour"),
+    ({"has": "operator"}, "attribute:value"),
+    ({"has": "diameter:wide"}, "diameter is a number"),
+    ({"sort": "colour"}, "no attribute colour"),
+    ({"sort": "route"}, "route cannot be"),
+])
+def test_an_unknown_attribute_or_a_malformed_filter_is_refused(api, params, says):
+    r = api["ann"].get("/sections", expect=422, **params)
+    assert says in r["detail"]
+
+
+def test_missing_counts_a_lines_value_and_otherwise_answers_as_before(api, sql):
+    from test_section_attributes import fact, join, new_line
+    bare, piped, own, ln = traced(api), traced(api), traced(api), new_line(api["ann"])
+    join(api["ann"], piped, ln)
+    fact(api["ann"], ln, "operator", "Line Gas Co.")
+    fact(api["ann"], own, "operator", "Own Gas Co.")
+    missing = {r["section_id"] for r in api["ann"].get("/missing", attribute="operator", limit=10000)}
+    assert bare in missing and piped not in missing and own not in missing
+    # every other attribute: the drawn sections with no accepted claim of it in their scope
+    for attribute in ("diameter", "owner", "status", "name", "route", "voltage"):
+        before = {str(r["section_id"]) for r in sql.execute(
+            """SELECT d.section_id FROM store.drawn_section d
+               WHERE NOT EXISTS (SELECT 1 FROM store.claim_scope sc JOIN store.claim c ON c.feature_id = sc.feature_id
+                                 WHERE sc.section_id = d.section_id AND c.attribute_key = %s
+                                   AND c.status = 'accepted')""", (attribute,)).fetchall()}
+        if attribute in ("name", "owner", "operator"):
+            before -= {str(r["section_id"]) for r in sql.execute(
+                "SELECT section_id FROM store.section_line_for(NULL) sl JOIN store.claim c ON c.feature_id = sl.line_id "
+                "WHERE c.attribute_key = %s AND c.status = 'accepted'", (attribute,)).fetchall()}
+        assert {r["section_id"] for r in api["ann"].get("/missing", attribute=attribute, limit=10000)} == before

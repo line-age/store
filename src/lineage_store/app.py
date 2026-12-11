@@ -12,6 +12,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, Response
 from lineage_model import (
     AgentIn,
+    AttributeFilter,
     Bundle,
     BundleResult,
     CitationRequestDone,
@@ -19,6 +20,7 @@ from lineage_model import (
     ClaimReviewIn,
     FeatureKind,
     LinkReviewIn,
+    SectionSort,
 )
 
 from . import reads, writes
@@ -47,6 +49,13 @@ def _ids(text: str) -> list[uuid.UUID]:
     if not 1 <= len(ids) <= MAX_FEATURES:
         raise HTTPException(422, f"ask for 1 to {MAX_FEATURES} features at once")
     return ids
+
+
+def _parsed(parse, given):
+    try:
+        return parse(given)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
 
 
 def create_app(settings: Settings | None = None, authenticator: Authenticator | None = None) -> FastAPI:
@@ -149,9 +158,19 @@ def create_app(settings: Settings | None = None, authenticator: Authenticator | 
                      network: str | None = None, limit: int = Query(1000, le=10000),
                      include: Annotated[Literal["summary"] | None, Query(
                          description="`summary`: each row also carries its section's accepted claims, "
-                                     "waiting candidates and the years it is shown")] = None):
+                                     "waiting candidates and the years it is shown")] = None,
+                     has: Annotated[list[str] | None, Query(
+                         description="`attribute:value`, repeatable; every one must hold. A quantity is a "
+                                     "number in its base unit (diameter in inches). With `at`, only values "
+                                     "that may have held then; without, any value the section ever had")] = None,
+                     sort: Annotated[str | None, Query(
+                         description="an attribute, or `-attribute` for largest first: by the section's lowest "
+                                     "value; sections whose values disagree, or with none, come last")] = None):
+        filters = [_parsed(AttributeFilter.parse, h) for h in has or ()]
+        order = _parsed(SectionSort.parse, sort) if sort else None
         with d.read() as conn:
-            return reads.sections(conn, _bbox(bbox), at, network, limit, summary=include == "summary")
+            return reads.sections(conn, _bbox(bbox), at, network, limit, summary=include == "summary",
+                                  filters=filters, sort=order)
 
     @app.get("/features")
     def get_features(w: Who, d: Db,

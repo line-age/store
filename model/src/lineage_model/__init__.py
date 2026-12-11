@@ -4,6 +4,7 @@ from .attributes import ATTRIBUTES, Attribute
 from .edtf import Valid, began, began_between, by, first_day, last_day
 from .shapes import (
                      AgentIn,
+                     AttributeFilter,
                      Bundle,
                      BundleResult,
                      BundleReviewIn,
@@ -24,6 +25,7 @@ from .shapes import (
                      LinkStatus,
                      Network,
                      ReplacementIn,
+                     SectionSort,
                      SourceIn,
                      SourceKind,
 )
@@ -32,6 +34,7 @@ __all__ = [
                      "ATTRIBUTES",
                      "AgentIn",
                      "Attribute",
+                     "AttributeFilter",
                      "Bundle",
                      "BundleResult",
                      "BundleReviewIn",
@@ -52,6 +55,7 @@ __all__ = [
                      "LinkStatus",
                      "Network",
                      "ReplacementIn",
+                     "SectionSort",
                      "SourceIn",
                      "SourceKind",
                      "Valid",
