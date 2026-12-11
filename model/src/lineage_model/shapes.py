@@ -39,6 +39,7 @@ __all__ = [
     "LinkStatus",
     "Network",
     "ReplacementIn",
+    "SectionRow",
     "SectionSort",
     "SourceIn",
     "SourceKind",
@@ -262,3 +263,21 @@ class SectionSort(BaseModel):
         a = _filterable(key)
         return cls(attribute=key, descending=given.startswith("-"), numeric=a.value_type == "quantity")
 
+
+class SectionRow(BaseModel):
+    """The properties of one `/sections` feature, as `qgis.sections` has them."""
+    row_id: uuid.UUID
+    section_id: uuid.UUID
+    label: str | None
+    network: str
+    existed_from: str | None
+    existed_to: str | None
+    time_start: dt.date | None
+    time_end: dt.date | None
+    end_status: Literal["confirmed", "proposed"] | None
+    date_conflict: bool
+    line_id: uuid.UUID | None
+    diameter: float | None           # inches, whatever unit the sources gave; None when they disagree
+    diameter_unit: str | None        # the unit `diameter` is in
+    diameter_conflict: bool          # two accepted sizes disagree
+    has_candidates: bool

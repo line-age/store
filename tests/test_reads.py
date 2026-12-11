@@ -10,7 +10,7 @@ import uuid
 from typing import Any
 
 import pytest
-from lineage_model import began, began_between, by
+from lineage_model import SectionRow, began, began_between, by
 from pydantic import BaseModel
 from test_scenarios import (
     HOBBS,
@@ -75,6 +75,7 @@ def rows(api, section):
     mine = [f for f in features if f["properties"]["section_id"] == section]
     for f in mine:
         Summary.model_validate(f["properties"])
+        SectionRow.model_validate(f["properties"])
     return mine
 
 
@@ -524,3 +525,14 @@ def test_missing_counts_a_lines_value_and_otherwise_answers_as_before(api, sql):
                 "SELECT section_id FROM store.section_line_for(NULL) sl JOIN store.claim c ON c.feature_id = sl.line_id "
                 "WHERE c.attribute_key = %s AND c.status = 'accepted'", (attribute,)).fetchall()}
         assert {r["section_id"] for r in api["ann"].get("/missing", attribute=attribute, limit=10000)} == before
+
+
+def test_a_rows_size_is_a_number_in_inches_with_its_flag(api):
+    from test_section_attributes import fact
+    s, both = traced(api), traced(api)
+    fact(api["ann"], s, "diameter", 254, value_unit="mm")
+    fact(api["ann"], both, "diameter", 6, value_unit="in")
+    fact(api["ann"], both, "diameter", 8, value_unit="in")
+    p, q = props(api["ann"], s), props(api["ann"], both)
+    assert (p["diameter"], p["diameter_unit"], p["diameter_conflict"]) == (10, "in", False)
+    assert (q["diameter"], q["diameter_unit"], q["diameter_conflict"]) == (None, None, True)

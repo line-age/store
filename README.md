@@ -129,7 +129,8 @@ connects to the Compose database, so you can open it straight from the repo, cha
 QGIS and save it; `install` swaps in the real connection.
 
 The views, if you want them directly: `qgis.sections` (time fields `time_start` and
-`time_end`, key `row_id`), `qgis.removals`, `qgis.claims`, `qgis.proposed_links`, `qgis.lines`,
+`time_end`, key `row_id`; `diameter` in inches whatever unit the sources gave, with
+`diameter_unit`, and blank with `diameter_conflict` set when two accepted sizes disagree), `qgis.removals`, `qgis.claims`, `qgis.proposed_links`, `qgis.lines`,
 `qgis.rejected_traces`.
 
 ## What store keeps of each section

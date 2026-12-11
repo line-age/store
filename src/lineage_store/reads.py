@@ -59,7 +59,8 @@ def sections(conn: Connection, bbox: tuple[float, float, float, float] | None, a
                      {"DESC" if sort.descending else "ASC"} NULLS LAST, row_id""")
         order_args = [sort.attribute]
     sql = ("SELECT ST_AsGeoJSON(geom) AS geometry, row_id, section_id, label, network, existed_from, existed_to, "
-           "time_start, time_end, end_status, date_conflict, line_id, diameter, has_candidates FROM qgis.sections s"
+           "time_start, time_end, end_status, date_conflict, line_id, diameter, has_candidates, diameter_unit, "
+           "diameter_conflict FROM qgis.sections s"
            + (" WHERE " + " AND ".join(where) if where else "") + f" ORDER BY {order} LIMIT %s")
     rows = conn.execute(sql, [*args, *order_args, limit]).fetchall()
     if summary:
