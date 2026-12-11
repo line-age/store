@@ -23,6 +23,13 @@ class Attribute:
     enum_values: tuple[str, ...] | None = None
     units: tuple[str, ...] | None = None  # quantity only; None: any unit, or none
     min_value: float | None = None  # quantity only; the value must be above it
+    # True when a section has one value for its whole life: a pipe relaid at a new size is a
+    # new section. Two different values on one section then disagree whatever their dates.
+    fixed_for_life: bool = False
+    # Quantity only: the unit values are compared and sorted in, and for each allowed unit how
+    # many of it make one base unit. None: values are not converted.
+    base_unit: str | None = None
+    unit_factors: tuple[tuple[str, float], ...] | None = None
 
 
 ATTRIBUTES: dict[str, Attribute] = {a.key: a for a in [
@@ -38,7 +45,9 @@ ATTRIBUTES: dict[str, Attribute] = {a.key: a for a in [
     Attribute("location", "geometry", "one", ("station", "node")),
     # A bare number is refused: inches and millimetres both appear in the sources.
     Attribute("diameter", "quantity", "one", ("section",), ("gas", "oil", "refined", "water"),
-              units=("in", "mm"), min_value=0),
+              units=("in", "mm"), min_value=0, fixed_for_life=True,
+              base_unit="in", unit_factors=(("in", 1), ("mm", 25.4))),
+    # Units left open until there is electricity data to decide them from.
     Attribute("voltage", "quantity", "one", ("section",), ("electric",), min_value=0),
     Attribute("gauge", "quantity", "one", ("section",), ("road",), min_value=0),
     Attribute("lanes", "quantity", "one", ("section",), ("road",), min_value=0),
@@ -62,10 +71,27 @@ def contract() -> dict[str, Any]:
                 "enum_values": list(a.enum_values) if a.enum_values is not None else None,
                 "units": list(a.units) if a.units is not None else None,
                 "min_value": a.min_value,
+                "fixed_for_life": a.fixed_for_life,
+                "base_unit": a.base_unit,
+                "unit_factors": dict(a.unit_factors) if a.unit_factors is not None else None,
             }
             for a in ATTRIBUTES.values()
         ]
     }
+
+
+# Sizes are compared to a thousandth of the base unit, so 254 mm and 10 in are one size.
+BASE_UNIT_PLACES = 3
+
+
+def in_base_unit(key: str, value: float, unit: str | None) -> float | None:
+    """`value` given in `unit`, in the attribute's base unit; None when the attribute is not
+    converted or the unit is not one it converts (a value written before units existed)."""
+    a = ATTRIBUTES[key]
+    factors = dict(a.unit_factors or ())
+    if unit not in factors:
+        return None
+    return round(value / factors[unit], BASE_UNIT_PLACES)
 
 
 if __name__ == "__main__":

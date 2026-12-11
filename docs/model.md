@@ -90,6 +90,9 @@ erDiagram
         text_arr enum_values "enum attributes"
         text_arr units "quantity: allowed units"
         numeric min_value "quantity: must be above"
+        boolean fixed_for_life "one value for a section's whole life"
+        text base_unit "quantity: the unit values are compared in"
+        jsonb unit_factors "quantity: how many of each unit make one base unit"
     }
     CLAIM {
         uuid id PK
@@ -225,6 +228,13 @@ The database refuses a claim that breaks them, whoever writes it (`claim_fits_at
 A client checks its own writes against the same registry as JSON:
 `python -m lineage_model.attributes` writes it, and Studio and its Agent vendor that file.
 A diameter needs its unit because the sources give both inches and millimetres.
+
+Two more entries say how values compare. `fixed_for_life` marks an attribute a section has
+one value of for its whole life: only `diameter`, since a pipe relaid at a new size is a new
+section, so two different diameters on one section disagree whatever their dates. A
+quantity's `base_unit` and `unit_factors` say what unit it is compared and sorted in, and
+how many of each allowed unit make one: diameter is compared in inches, so 254 mm and 10 in
+are one size (`store.value_norm`, to a thousandth). Voltage is not converted yet.
 
 `commodity` has no allowed values yet, so the store refuses every commodity claim. A
 feature's `network` already says what it carries in nearly every case; the attribute stays

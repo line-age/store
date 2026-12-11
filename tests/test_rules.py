@@ -19,6 +19,23 @@ def test_registry_matches_migration(sql):
         assert (tuple(r["enum_values"]) if r["enum_values"] is not None else None) == a.enum_values
         assert (tuple(r["units"]) if r["units"] is not None else None) == a.units
         assert (float(r["min_value"]) if r["min_value"] is not None else None) == a.min_value
+        assert (r["fixed_for_life"], r["base_unit"]) == (a.fixed_for_life, a.base_unit)
+        assert ({k: float(v) for k, v in r["unit_factors"].items()} if r["unit_factors"] is not None
+                else None) == (dict(a.unit_factors) if a.unit_factors is not None else None)
+
+
+def test_only_diameter_is_fixed_for_life():
+    assert [k for k, a in ATTRIBUTES.items() if a.fixed_for_life] == ["diameter"]
+
+
+def test_a_size_in_the_base_unit_is_the_same_in_store_and_the_model(sql):
+    from lineage_model.attributes import in_base_unit
+    for key, value, unit, want in [("diameter", 254, "mm", 10), ("diameter", 10, "in", 10),
+                                   ("diameter", 273.05, "mm", 10.75), ("diameter", 12, None, None),
+                                   ("voltage", 69, "kV", None), ("lanes", 2, None, None)]:
+        assert in_base_unit(key, value, unit) == want
+        got = sql.execute("SELECT store.value_norm(%s, %s::numeric, %s) AS n", (key, value, unit)).fetchone()["n"]
+        assert (float(got) if got is not None else None) == want
 
 
 def test_commodity_claims_are_refused(api):
@@ -108,6 +125,12 @@ def test_the_contract_is_the_registry():
     assert rows["diameter"]["units"] == ["in", "mm"] and rows["diameter"]["min_value"] == 0
     assert rows["status"]["enum_values"][3] == "operational"
     assert rows["name"]["units"] is None and rows["name"]["networks"] is None
+    assert (rows["diameter"]["fixed_for_life"], rows["diameter"]["base_unit"]) == (True, "in")
+    assert rows["diameter"]["unit_factors"] == {"in": 1, "mm": 25.4}
+    # no electricity data yet, so voltage's units are left open
+    assert (rows["voltage"]["base_unit"], rows["voltage"]["unit_factors"], rows["voltage"]["fixed_for_life"]) == (
+        None, None, False)
+    assert rows["name"]["base_unit"] is None and rows["owner"]["fixed_for_life"] is False
 
 
 def test_machine_claims_start_as_candidates(api):
@@ -189,3 +212,12 @@ def test_missing_and_reads(api):
     fc = api["ann"].get("/sections", bbox="-104,32,-103,33", at="1940-01-01")
     assert section in {f["properties"]["section_id"] for f in fc["features"]}
     assert section not in {f["properties"]["section_id"] for f in api["ann"].get("/sections", at="1930-01-01")["features"]}
+
+
+def test_voltage_takes_any_unit_or_none(api):
+    s = sheet(api["ann"], 1937, "1937")
+    section, _ = trace(api["ann"], s, line(HOBBS, JAL), network="electric", as_of="1937")
+    for unit in ("kV", "V", None):
+        api["ann"].post("/bundles", {"citations": [{"ref": "c", "source": s}], "claims": [
+            {"feature": section, "attribute": "voltage", "value_num": 69, "value_unit": unit,
+             "citations": [{"citation": "c", "role": "states"}]}]})
