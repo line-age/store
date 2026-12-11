@@ -356,6 +356,12 @@ Write what the source states, including an end it states, and don't assume an en
 because a new owner appears: `owner` allows several at once (joint ownership), so a new
 name alone could be a half share.
 
+In store's kept rows (`store.section_attribute`), each owner may hold from its start to the
+end the source states, and owners never disagree. A one-valued attribute such as operator
+is different: an operator seen on a 1937 sheet and another on a 1945 sheet follow each
+other, so the first may hold until the end of 1945 and the second from the start of 1937;
+two operators seen in the same year disagree.
+
 ## Case 9: sections grouped into a line
 
 Researchers think in pipelines ("the Hobbs line"); traces arrive as sections. Say the Hobbs

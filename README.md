@@ -132,6 +132,25 @@ The views, if you want them directly: `qgis.sections` (time fields `time_start` 
 `time_end`, key `row_id`), `qgis.removals`, `qgis.claims`, `qgis.proposed_links`, `qgis.lines`,
 `qgis.rejected_traces`.
 
+## What store keeps of each section
+
+`store.section_attribute` has one row per accepted claim that describes a drawn section:
+its own, those it takes through confirmed `same_as` and `split_into`, and its line's name,
+owner and operator (a line's name or operator only when the section has none of its own).
+Each row has the value, the value in its attribute's base unit (`value_norm`: diameter in
+inches), when the source saw it (`seen`), when it may have held (`may_hold`), and whether
+another row disagrees (`conflict`). Store keeps it as claims and links change, and refuses
+any other write. QGIS filters a layer by it with a provider filter, for example:
+
+```sql
+section_id IN (SELECT section_id FROM store.section_attribute
+               WHERE attribute_key = 'operator' AND value_text = 'Example Gas Co.'
+                 AND may_hold @> '1925-06-01'::date)
+```
+
+`lineage-store attributes rebuild` works every row out again from the claims and links;
+running it twice changes nothing.
+
 ## Tests
 
 ```sh

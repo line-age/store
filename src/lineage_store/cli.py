@@ -6,6 +6,7 @@
     lineage-store agent add --github jdoe --name "Jane Doe" --email jane@example.org
     lineage-store role map jdoe --github jdoe        # a QGIS database role -> that person's agent
     lineage-store qgis install --host db.example --port 5432   # the ready-made QGIS project
+    lineage-store attributes rebuild                # store.section_attribute, from the claims
 """
 
 from __future__ import annotations
@@ -56,6 +57,10 @@ def main(argv: list[str] | None = None) -> None:
     qi.add_argument("--user", help="put a user in the project (local development only)")
     qi.add_argument("--password", help="put a password in the project (local development only)")
 
+    at = sub.add_parser("attributes", help="the section attributes store keeps").add_subparsers(
+        dest="atcmd", required=True)
+    at.add_parser("rebuild", help="work out every section's attribute rows again from the claims and links")
+
     args = ap.parse_args(argv)
     if args.cmd == "serve":
         import uvicorn
@@ -93,6 +98,9 @@ def main(argv: list[str] | None = None) -> None:
                 cs = qgis.connection_string(args.host, args.port, args.dbname, args.user, args.password)
                 qgis.install(conn, cs, args.dbname)
                 print(f"installed QGIS project {qgis.PROJECT_NAME!r} in qgis.qgis_projects for {args.host}:{args.port}")
+            elif args.cmd == "attributes":
+                n = conn.execute("SELECT store.section_attribute_rebuild(NULL) AS n").fetchone()["n"]
+                print(f"rebuilt {n} section attribute rows")
             elif args.cmd == "agent":
                 agent_id, created = person(conn, args.github, args.name, args.email)
                 print(f"{'added' if created else 'updated'} @{args.github} -> agent {agent_id}")
