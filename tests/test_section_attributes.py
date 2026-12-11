@@ -435,3 +435,61 @@ def test_a_claim_moved_to_another_section_moves_its_row(api, sql):
     k = fact(api["ann"], a, "operator", "Acme Pipe Co.")
     sql.execute("UPDATE store.claim SET feature_id = %s WHERE id = %s", (b, k))
     assert values(sql, a, "operator") == [] and values(sql, b, "operator") == ["Acme Pipe Co."]
+
+
+# When a value may have held, between its neighbours -----------------------------------------
+
+def spans(sql, s, attribute):
+    return {r["value"]: (r["from"], r["to"]) for r in kept(sql, s, attribute)}
+
+
+def test_operators_in_turn_may_hold_until_the_next_was_seen(api, sql):
+    s = section(api["ann"])
+    fact(api["ann"], s, "operator", "Acme Pipe Co.", by("1937"))
+    fact(api["ann"], s, "operator", "Delta Gas Co.", by("1945"))
+    assert spans(sql, s, "operator") == {"Acme Pipe Co.": (None, D(1945, 12, 31)),
+                                         "Delta Gas Co.": (D(1937, 1, 1), None)}
+
+
+def test_three_operators_cap_only_their_neighbours(api, sql):
+    s = section(api["ann"])
+    fact(api["ann"], s, "operator", "Acme Pipe Co.", by("1937"))
+    fact(api["ann"], s, "operator", "Delta Gas Co.", by("1945"))
+    fact(api["ann"], s, "operator", "Example Gas Co.", by("1950"))
+    assert spans(sql, s, "operator") == {"Acme Pipe Co.": (None, D(1945, 12, 31)),
+                                         "Delta Gas Co.": (D(1937, 1, 1), D(1950, 12, 31)),
+                                         "Example Gas Co.": (D(1945, 1, 1), None)}
+
+
+def test_owners_and_sizes_are_not_capped(api, sql):
+    s = section(api["ann"])
+    fact(api["ann"], s, "owner", "Acme Pipe Co.", by("1937"))
+    fact(api["ann"], s, "owner", "Delta Gas Co.", by("1945"))
+    fact(api["ann"], s, "diameter", 6, by("1937"), value_unit="in")
+    fact(api["ann"], s, "diameter", 8, by("1945"), value_unit="in")
+    assert set(spans(sql, s, "owner").values()) == {(None, None)}
+    assert set(spans(sql, s, "diameter").values()) == {(None, None)}
+
+
+def test_an_undated_operator_neither_caps_nor_is_capped(api, sql):
+    s = section(api["ann"])
+    fact(api["ann"], s, "operator", "Acme Pipe Co.", by("1937"))
+    undated(api["ann"], s, "operator", "Delta Gas Co.")
+    assert spans(sql, s, "operator") == {"Acme Pipe Co.": (None, None), "Delta Gas Co.": (None, None)}
+
+
+def test_a_lines_operators_cap_each_other_on_its_sections(api, sql):
+    s, ln = section(api["ann"]), new_line(api["ann"])
+    join(api["ann"], s, ln)
+    fact(api["ann"], ln, "operator", "Acme Pipe Co.", by("1937"))
+    fact(api["ann"], ln, "operator", "Delta Gas Co.", by("1945"))
+    assert spans(sql, s, "operator") == {"Acme Pipe Co.": (None, D(1945, 12, 31)),
+                                         "Delta Gas Co.": (D(1937, 1, 1), None)}
+
+
+def test_rejecting_the_later_operator_widens_the_earlier_again(api, sql):
+    s = section(api["ann"])
+    fact(api["ann"], s, "operator", "Acme Pipe Co.", by("1937"))
+    later = fact(api["ann"], s, "operator", "Delta Gas Co.", by("1945"))
+    api["ann"].post(f"/claims/{later}/reviews", {"verdict": "reject"})
+    assert spans(sql, s, "operator") == {"Acme Pipe Co.": (None, None)}
