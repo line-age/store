@@ -107,3 +107,38 @@ def test_two_operators_on_a_line_and_its_member_at_once(api, sql, database_url):
 
     race(database_url, accept(on_line), accept(own))
     assert values(sql, s, "operator") == ["Delta Gas Co."]
+
+
+def test_a_section_write_does_not_wait_on_a_write_open_on_its_line(api, sql, database_url):
+    """One connection names the line (which updates the line's label, holding its row)
+    and stays open; a write on a member section commits meanwhile. Waiting on the line
+    here, while the line's own upkeep later needs the section, was a deadlock."""
+    s, ln = section(api["ann"]), new_line(api["ann"])
+    join(api["ann"], s, ln)
+    named = fact(api["cite"], ln, "name", "Example line")
+    own = fact(api["cite"], s, "operator", "Delta Gas Co.")
+    with connection(database_url) as line_writer:
+        line_writer.execute("UPDATE store.claim SET status = 'accepted' WHERE id = %s", (named,))
+        done = threading.Event()
+
+        def section_writer():
+            with connection(database_url) as conn:
+                conn.execute("UPDATE store.claim SET status = 'accepted' WHERE id = %s", (own,))
+                conn.commit()
+            done.set()
+
+        t = threading.Thread(target=section_writer)
+        t.start()
+        t.join(5)
+        assert done.is_set(), "the section's write waited on the line's open write"
+        line_writer.commit()
+    assert values(sql, s, "operator") == ["Delta Gas Co."]
+    assert values(sql, s, "name") == ["Example line"]
+
+
+def test_a_full_rebuild_and_a_write_take_turns(api, sql, database_url):
+    s = section(api["ann"])
+    k = fact(api["ann"], s, "operator", "Acme Pipe Co.")
+    race(database_url, lambda c: c.execute("SELECT store.section_attribute_rebuild(NULL)"),
+         lambda c: c.execute("UPDATE store.claim SET status = 'rejected' WHERE id = %s", (k,)))
+    assert values(sql, s, "operator") == []

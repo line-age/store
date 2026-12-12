@@ -250,24 +250,30 @@ def test_an_owner_with_an_end_may_hold_until_then(api, sql):
     assert (row["from"], row["to"]) == (D(1931, 1, 1), D(1948, 12, 31))
 
 
-def test_the_rows_are_kept_and_rebuilt_by_command(database_url, sql, monkeypatch, capsys):
+def test_the_rows_are_kept_and_rebuilt_by_command(api, database_url, sql, monkeypatch, capsys):
+    from conftest import DIFFERENCE
+
     from lineage_store import cli
+    s = section(api["ann"])
+    fact(api["ann"], s, "operator", "Acme Pipe Co.")
+    with sql.transaction():   # damage the rows, as only a rebuild may write them
+        sql.execute("SELECT set_config('lineage.section_attribute_rebuild', 'on', true)")
+        sql.execute("DELETE FROM store.section_attribute WHERE section_id = %s AND attribute_key = 'status'", (s,))
+        sql.execute("UPDATE store.section_attribute SET conflict = true WHERE section_id = %s", (s,))
+    assert sql.execute(DIFFERENCE).fetchone()["n"] > 0
     monkeypatch.setenv("DATABASE_URL", database_url)
     for _ in range(2):
         cli.main(["attributes", "rebuild"])
-        assert "rebuilt" in capsys.readouterr().out
-        assert sql.execute(
-            """SELECT count(*) AS n FROM (
-                   (SELECT * FROM store.section_attribute EXCEPT ALL SELECT * FROM store.section_attribute_rows(NULL))
-                   UNION ALL
-                   (SELECT * FROM store.section_attribute_rows(NULL) EXCEPT ALL SELECT * FROM store.section_attribute)
-               ) d""").fetchone()["n"] == 0
+        n = sql.execute("SELECT count(*) AS n FROM store.section_attribute").fetchone()["n"]
+        assert f"rebuilt {n} section attribute rows" in capsys.readouterr().out
+        assert sql.execute(DIFFERENCE).fetchone()["n"] == 0
 
 
 @pytest.mark.parametrize("statement", [
     "INSERT INTO store.section_attribute SELECT * FROM store.section_attribute LIMIT 1",
     "UPDATE store.section_attribute SET conflict = NOT conflict",
     "DELETE FROM store.section_attribute",
+    "TRUNCATE store.section_attribute",
 ])
 def test_nobody_else_writes_the_rows(sql, statement):
     with pytest.raises(psycopg.errors.RaiseException, match="kept by store"):

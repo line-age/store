@@ -150,7 +150,8 @@ section_id IN (SELECT section_id FROM store.section_attribute
 ```
 
 `lineage-store attributes rebuild` works every row out again from the claims and links;
-running it twice changes nothing.
+running it twice changes nothing, and it can run while others write: rebuilds, the one at
+each commit included, take turns.
 
 ## Tests
 

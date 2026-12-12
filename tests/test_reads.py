@@ -536,3 +536,14 @@ def test_a_rows_size_is_a_number_in_inches_with_its_flag(api):
     p, q = props(api["ann"], s), props(api["ann"], both)
     assert (p["diameter"], p["diameter_unit"], p["diameter_conflict"]) == (10, "in", False)
     assert (q["diameter"], q["diameter_unit"], q["diameter_conflict"]) == (None, None, True)
+
+
+def test_sorted_by_a_text_value_and_found_by_a_size_in_a_year(api):
+    from test_section_attributes import fact
+    b, a, none = (traced(api, network="water") for _ in range(3))
+    fact(api["ann"], b, "operator", "Birch Water Co.")
+    fact(api["ann"], a, "operator", "Alder Water Co.")
+    ours = [a, b, none]
+    assert [s for s in found(api["ann"], network="water", sort="operator") if s in ours] == [a, b, none]
+    fact(api["ann"], a, "diameter", 304.8, value_unit="mm")
+    assert a in found(api["ann"], has="diameter:12", at="1990-01-01")   # a size holds for the whole life

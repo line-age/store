@@ -134,13 +134,24 @@ LANGUAGE sql STABLE AS $$
     JOIN judged j ON j.section_id = k.section_id AND j.claim_id = k.claim_id
 $$;
 
+-- Rebuilds take turns: one transaction at a time, until it commits. Each statement after
+-- the wait reads what committed while it waited, so a rebuild always starts from every
+-- write the one before it saw. One lock for all of them, so no two can wait on each other.
+CREATE FUNCTION store.section_attribute_turn() RETURNS void
+LANGUAGE sql AS $$
+    SELECT pg_advisory_xact_lock(hashtext('store.section_attribute'))
+$$;
+
 -- Replace the rows of the sections asked for (every section given NULL) with what
--- store.section_attribute_rows gives now. Safe to run any number of times.
+-- store.section_attribute_rows gives now. Safe to run any number of times, also while
+-- others write: rebuilds take turns (below), each one reading after the one before it
+-- committed.
 CREATE FUNCTION store.section_attribute_rebuild(ids uuid[]) RETURNS bigint
 LANGUAGE plpgsql AS $$
 DECLARE
     n bigint;
 BEGIN
+    PERFORM store.section_attribute_turn();
     PERFORM set_config('lineage.section_attribute_rebuild', 'on', true);
     IF ids IS NULL THEN
         DELETE FROM store.section_attribute;
@@ -246,21 +257,13 @@ BEGIN
     IF touched IS NULL THEN
         RETURN NULL;
     END IF;
-    -- Lock before reading, in id order, so two transactions that reach the same section
-    -- take turns: the second rebuilds after the first commits and sees its claims. Each
-    -- statement after a lock reads what committed while it waited.
-    PERFORM 1 FROM store.feature WHERE id = ANY (touched) ORDER BY id FOR NO KEY UPDATE;
+    -- Wait for our turn before reading anything, so two writes that reach the same section
+    -- are rebuilt one after the other and the second sees the first's claims.
+    PERFORM store.section_attribute_turn();
     -- every member of a line whose own claims changed, and what takes their claims
     sections := store.section_attribute_reach(touched || ARRAY(
         SELECT l.from_feature_id FROM store.feature_link l
         WHERE l.to_feature_id = ANY (touched) AND l.relation = 'part_of' AND l.status = 'confirmed'));
-    -- the sections reached, and the line each section touched is in now
-    PERFORM 1 FROM store.feature
-    WHERE id = ANY (sections || ARRAY(
-              SELECT l.to_feature_id FROM store.feature_link l
-              WHERE l.from_feature_id = ANY (touched) AND l.relation = 'part_of' AND l.status = 'confirmed'))
-      AND NOT id = ANY (touched)
-    ORDER BY id FOR NO KEY UPDATE;
     PERFORM store.section_attribute_rebuild(sections);
     RETURN NULL;
 END $$;
@@ -282,4 +285,4 @@ DROP FUNCTION store.section_attribute_upkeep, store.section_attribute_reach, sto
               store.section_attribute_note;
 DROP FUNCTION store.section_attribute_rebuild, store.section_attribute_rows;
 DROP TABLE store.section_attribute;
-DROP FUNCTION store.section_attribute_kept;
+DROP FUNCTION store.section_attribute_kept, store.section_attribute_turn;
