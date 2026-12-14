@@ -428,6 +428,32 @@ fuse two pipes. So:
 In the release, `c3d9` is its own section; the link shows in the click-through with its
 claims.
 
+## Case 11: the Agent finds it, a person accepts it
+
+In Studio the Agent has `cite` search the journals for one section's owner. It finds a page
+that says so and shows it on a card. The person reads the page and presses Accept. That is
+one write, made by the person, with `found_by: cite` on the claim:
+
+| Claim | Value | Status | Asserted by | Review |
+| --- | --- | --- | --- | --- |
+| `7a10` | Example Gas Co. | accepted | `cite` | accept, by the person, at the same time |
+
+- **Two agents, one transaction.** The claim says who found it (`cite`), the review says
+  who vouched for it (the person). Neither half can exist without the other, which two
+  calls (a pipeline's candidate, then a person's accept) could not promise.
+- **The person vouches for the finding.** Store checks that `found_by` names a pipeline it
+  knows, and only a person may write it. A person could name `cite` falsely; the audit
+  trail names the person as the writer, and the citation lets anyone check the page.
+- **Undo is a reject.** The person rejects the claim with the note "undone". It stays, as
+  every rejected claim does.
+
+If the same value is already in store, Accept instead adds the page to the claim that holds
+it (`claim_citations` in a bundle). Nothing about the claim changes but its sources.
+Citations are never removed, so this cannot be undone.
+
+History shows both, newest first: the claim (by `cite`), the accept (by the person), a source
+added (by the person).
+
 ## Not yet worked
 
 Left until real data pushes on them, most likely the research partner's spreadsheets:

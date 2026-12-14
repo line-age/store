@@ -197,6 +197,17 @@ def create_app(settings: Settings | None = None, authenticator: Authenticator | 
         with d.read() as conn:
             return reads.missing(conn, attribute, network, limit)
 
+    @app.get("/history")
+    def get_history(w: Who, d: Db, network: str | None = None, feature_id: uuid.UUID | None = None,
+                    attribute: str | None = None,
+                    since: Annotated[dt.datetime | None, Query(description="from this time, inclusive")] = None,
+                    until: Annotated[dt.datetime | None, Query(description="before this time")] = None,
+                    limit: int = Query(500, ge=1, le=5000)):
+        """What happened to claims, newest first: asserted, reviewed, a source added. Each
+        event names who did it and what kind of agent that is."""
+        with d.read() as conn:
+            return reads.history(conn, network, feature_id, attribute, since, until, limit)
+
     @app.get("/links")
     def get_links(w: Who, d: Db, status: Literal["proposed", "confirmed", "rejected"] | None = None,
                   relation: str | None = None, network: str | None = None,

@@ -81,7 +81,7 @@ Every write names an agent, or the database refuses it.
 
 | | |
 | --- | --- |
-| `POST /bundles` | sources, citations, features, claims, `reviews` (a person's decisions on existing `part_of` links) and links in one transaction, with local refs and optional external keys |
+| `POST /bundles` | sources, citations, features, claims, `reviews` (a person's decisions on existing `part_of` links) and links in one transaction, with local refs and optional external keys. A person may write a claim with `found_by: <pipeline name>`: asserted by that pipeline, accepted by the person, in one write (scenarios, case 11), and add a source to a claim already in store with `claim_citations` |
 | `POST /agents` | find or create an agent (importers) |
 | `POST /claims/{id}/reviews` | accept, reject, or correct with a replacement claim |
 | `POST /links/{id}/reviews` | confirm or reject; confirming `overlaps` splits the section; a confirmed `part_of` may be rejected (a correction) |
@@ -90,6 +90,7 @@ Every write names an agent, or the database refuses it.
 | `GET /features` | features in full: by `ids=a,b` (up to 200, in that order, an unknown id left out), or the features of a `network` or `kind` in id order |
 | `GET /features/{id}` | one feature with its claims, citations, reviews, links and dates; `inherited_claims` are the claims it has through confirmed links, each with `inherited_from` |
 | `GET /missing?attribute=diameter` | drawn sections with no accepted claim for an attribute, counting their line's name, owner and operator |
+| `GET /history` | what happened to claims, newest first: asserted, reviewed, a source added; each with who did it (name and kind), by `network`, `feature_id`, `attribute`, `since` and `until` |
 | `GET /links?status=proposed` | links waiting for a person; `network=` keeps those touching that network; each names who asserted it and their kind |
 
 OpenAPI docs are at `/docs` while it runs.

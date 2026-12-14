@@ -317,3 +317,48 @@ def request_context(conn: Connection, req: dict) -> dict:
         """SELECT c.attribute_key, c.value_text, c.value_num, c.value_unit, c.valid_edtf
            FROM store.claim c WHERE c.feature_id = %s AND c.status = 'rejected'""", (req["feature_id"],)).fetchall()
     return {"request": req, "accepted": known, "rejected": rejected}
+
+
+def history(conn: Connection, network: str | None, feature_id: uuid.UUID | None, attribute: str | None,
+            since: dt.datetime | None, until: dt.datetime | None, limit: int) -> list[dict]:
+    """What happened to claims, newest first: a claim asserted, a review of one, a source
+    added to one already in store. Read from the claims, their citations and their reviews,
+    not the audit trail, so it says it in the model's words. Each event names its actor by
+    name and kind; a claim a person accepted as found by a pipeline shows as the pipeline's
+    claim and the person's accept, at the same time. No geometry: a route's value is left
+    out. A source added before store kept that time has no event."""
+    return conn.execute(
+        """WITH ev AS (
+               SELECT c.created_at AS at, 'claim' AS kind, c.id AS claim_id, c.asserted_by AS actor_id,
+                      NULL::text AS verdict, NULL::text AS note, NULL::uuid AS replaced_by_claim_id,
+                      NULL::uuid AS citation_id, 1 AS rank
+               FROM store.claim c
+               UNION ALL
+               SELECT r.created_at, 'review', r.claim_id, r.reviewer_id, r.verdict, r.note, r.replaced_by_claim_id,
+                      NULL, 2
+               FROM store.review r WHERE r.claim_id IS NOT NULL
+               UNION ALL
+               SELECT cc.added_at, 'citation', cc.claim_id, cc.added_by, NULL, NULL, NULL, cc.citation_id, 3
+               FROM store.claim_citation cc JOIN store.claim c ON c.id = cc.claim_id
+               WHERE cc.added_at > c.created_at)
+           SELECT ev.at, ev.kind, ev.claim_id, c.feature_id, f.network, f.label AS feature_label,
+                  c.attribute_key AS attribute, c.value_text, c.value_num, c.value_unit, c.valid_edtf,
+                  c.status, ev.verdict, ev.note, ev.replaced_by_claim_id,
+                  json_build_object('id', a.id, 'name', a.name, 'kind', a.kind) AS actor,
+                  CASE WHEN ev.citation_id IS NOT NULL THEN
+                      (SELECT json_build_object('title', s.title, 'kind', s.kind, 'locator', ci.locator)
+                       FROM store.citation ci JOIN store.source s ON s.id = ci.source_id
+                       WHERE ci.id = ev.citation_id) END AS source
+           FROM ev
+           JOIN store.claim c ON c.id = ev.claim_id
+           JOIN store.feature f ON f.id = c.feature_id
+           JOIN store.agent a ON a.id = ev.actor_id
+           WHERE (%(network)s::text IS NULL OR f.network = %(network)s)
+             AND (%(feature)s::uuid IS NULL OR c.feature_id = %(feature)s)
+             AND (%(attribute)s::text IS NULL OR c.attribute_key = %(attribute)s)
+             AND (%(since)s::timestamptz IS NULL OR ev.at >= %(since)s)
+             AND (%(until)s::timestamptz IS NULL OR ev.at < %(until)s)
+           ORDER BY ev.at DESC, ev.rank DESC, ev.claim_id
+           LIMIT %(limit)s""",
+        {"network": network, "feature": feature_id, "attribute": attribute, "since": since, "until": until,
+         "limit": limit}).fetchall()

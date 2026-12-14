@@ -26,6 +26,7 @@ __all__ = [
     "CitationRequestDone",
     "CitationRequestIn",
     "CitationRole",
+    "ClaimCitationAdd",
     "ClaimCitationIn",
     "ClaimIn",
     "ClaimReviewIn",
@@ -118,6 +119,19 @@ class ClaimIn(_Row):
     # Defaults: accepted when a person asserts it, candidate when a pipeline does.
     status: ClaimStatus | None = None
     request_id: uuid.UUID | None = None
+    # A person accepting what a pipeline found, in one write: the pipeline's agent name
+    # (`cite`). The claim is asserted by that pipeline and accepted by the writer, who must be
+    # a person; the review row and the audit trail name the person.
+    found_by: str | None = None
+
+
+class ClaimCitationAdd(BaseModel):
+    """A source added to a claim already in store (a person found the same value again).
+    Citations are append-only, so this cannot be undone."""
+    claim: Ref
+    citation: Ref
+    role: CitationRole
+    confidence: float | None = None
 
 
 class LinkIn(_Row):
@@ -146,6 +160,8 @@ class Bundle(BaseModel):
     citations: list[CitationIn] = []
     features: list[FeatureIn] = []
     claims: list[ClaimIn] = []
+    # Sources added to claims already in store, after the claims; a person only.
+    claim_citations: list[ClaimCitationAdd] = []
     # Applied after the claims and before the links, in the same transaction; a person only.
     reviews: list[BundleReviewIn] = []
     links: list[LinkIn] = []
