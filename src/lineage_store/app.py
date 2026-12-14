@@ -41,6 +41,16 @@ def _bbox(text: str | None) -> tuple[float, float, float, float] | None:
     return minx, miny, maxx, maxy
 
 
+def _near(text: str | None) -> tuple[float, float, float] | None:
+    if not text:
+        return None
+    try:
+        lon, lat, km = (float(x) for x in text.split(","))
+    except ValueError:
+        raise HTTPException(422, "near is lon,lat,km in WGS 84") from None
+    return lon, lat, km
+
+
 def _ids(text: str) -> list[uuid.UUID]:
     try:
         ids = [uuid.UUID(x.strip()) for x in text.split(",") if x.strip()]
@@ -159,6 +169,11 @@ def create_app(settings: Settings | None = None, authenticator: Authenticator | 
                      include: Annotated[Literal["summary"] | None, Query(
                          description="`summary`: each row also carries its section's accepted claims, "
                                      "waiting candidates and the years it is shown")] = None,
+                     near: Annotated[str | None, Query(description="lon,lat,km: within km of that point")] = None,
+                     county: Annotated[str | None, Query(description="in that county, as counties stood "
+                                                                     "at the section's first date")] = None,
+                     state: Annotated[str | None, Query(description="in that state, the same way")] = None,
+                     crosses_river: Annotated[str | None, Query(description="crosses the river of that name")] = None,
                      has: Annotated[list[str] | None, Query(
                          description="`attribute:value`, repeatable; every one must hold. A quantity is a "
                                      "number in its base unit (diameter in inches). With `at`, only values "
@@ -166,11 +181,30 @@ def create_app(settings: Settings | None = None, authenticator: Authenticator | 
                      sort: Annotated[str | None, Query(
                          description="an attribute, or `-attribute` for largest first: by the section's lowest "
                                      "value; sections whose values disagree, or with none, come last")] = None):
+        place = reads.PlaceFilter(_near(near), county, state, crosses_river)
         filters = [_parsed(AttributeFilter.parse, h) for h in has or ()]
         order = _parsed(SectionSort.parse, sort) if sort else None
         with d.read() as conn:
             return reads.sections(conn, _bbox(bbox), at, network, limit, summary=include == "summary",
-                                  filters=filters, sort=order)
+                                  filters=filters, sort=order, place=place)
+
+    @app.get("/sections/{section_id}/places")
+    def get_places(section_id: uuid.UUID, w: Who, d: Db,
+                   within_km: Annotated[float, Query(gt=0, le=100, description="towns up to this far from "
+                                                                              "the line")] = 25):
+        """What is along a section: counties and states as they stood at its date, towns near
+        it with their distance, rivers it crosses. The caller decides what is close."""
+        with d.read() as conn:
+            found = reads.places(conn, section_id, within_km)
+        if found is None:
+            raise HTTPException(404, "store draws no such section")
+        return found
+
+    @app.get("/places")
+    def get_places_named(q: str, w: Who, d: Db, state: str | None = None, limit: int = Query(20, ge=1, le=200)):
+        """Towns of that name, with where they are."""
+        with d.read() as conn:
+            return reads.places_named(conn, q, state, limit)
 
     @app.get("/features")
     def get_features(w: Who, d: Db,

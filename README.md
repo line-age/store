@@ -53,7 +53,7 @@ CI publishes two public images for amd64 and arm64, from `main` (tags `main` and
 | Image | What it runs |
 | --- | --- |
 | `ghcr.io/line-age/store` | the API (default command), `lineage-store` admin commands, and the migrations: `dbmate up` |
-| `ghcr.io/line-age/store-counties` | `load-counties`, the historical county lines for the QGIS project |
+| `ghcr.io/line-age/store-counties` | `load-counties`, the historical county lines for the QGIS project; `load-places`, the towns and rivers |
 
 Both take the database from the environment: `DATABASE_URL` for `store`, `PG_URL` (GDAL
 form) for `store-counties`. The API also reads `LINEAGE_GITHUB_TEAMS`,
@@ -86,7 +86,9 @@ Every write names an agent, or the database refuses it.
 | `POST /claims/{id}/reviews` | accept, reject, or correct with a replacement claim |
 | `POST /links/{id}/reviews` | confirm or reject; confirming `overlaps` splits the section; a confirmed `part_of` may be rejected (a correction) |
 | `POST /citation-requests`, `POST /citation-requests/next`, `POST /citation-requests/{id}/complete` | Ask AI and bulk requests, and `cite`'s queue |
-| `GET /sections` | GeoJSON from `qgis.sections`, by bbox, date and network. With `include=summary` each row also carries the section's accepted claims (raw, newest first, its own and those through confirmed links), cited candidates per attribute, the years of the sheets that show it, once confirmed the year of the sheet that leaves it out, and `traced_by`: the person who asserted its current route (id and name; null for a tool). `has=attribute:value` (repeatable) keeps the sections with that value in what store keeps of them: a quantity in its base unit (`has=diameter:10` also finds 254 mm), with `at` only a value that may have held then, without it any value the section ever had. `sort=attribute`, or `sort=-attribute` for largest first, orders by each section's lowest value, sections whose values disagree or with none last |
+| `GET /sections` | GeoJSON from `qgis.sections`, by bbox, date and network, and by place: `near=lon,lat,km`, `county`, `state` (counties as they stood at the section's first date) and `crosses_river`. With `include=summary` each row also carries the section's accepted claims (raw, newest first, its own and those through confirmed links), cited candidates per attribute, the years of the sheets that show it, once confirmed the year of the sheet that leaves it out, and `traced_by`: the person who asserted its current route (id and name; null for a tool). `has=attribute:value` (repeatable) keeps the sections with that value in what store keeps of them: a quantity in its base unit (`has=diameter:10` also finds 254 mm), with `at` only a value that may have held then, without it any value the section ever had. `sort=attribute`, or `sort=-attribute` for largest first, orders by each section's lowest value, sections whose values disagree or with none last |
+| `GET /sections/{id}/places` | what is along a section as drawn: counties and states as they stood at its date (km of line in each), towns within `within_km` (default 25, at most 100) with their distance from the line and how far along it they sit, rivers it crosses. Towns and rivers carry today's names. The caller decides what is close |
+| `GET /places?q=` | towns of that name (any case), with where they are, `state` to narrow |
 | `GET /features` | features in full: by `ids=a,b` (up to 200, in that order, an unknown id left out), or the features of a `network` or `kind` in id order |
 | `GET /features/{id}` | one feature with its claims, citations, reviews, links and dates; `inherited_claims` are the claims it has through confirmed links, each with `inherited_from` |
 | `GET /missing?attribute=diameter` | drawn sections with no accepted claim for an attribute, counting their line's name, owner and operator |
@@ -114,6 +116,14 @@ The county lines come from the Newberry Library's [Atlas of Historical County
 Boundaries](https://digital.newberry.org/ahcb/) (free to reuse), simplified to about
 100 m. Compose's `counties` service loads them into `reference.historical_county` the
 first time (a ~50 MB download); `docker compose run --rm -e FORCE=1 counties` reloads.
+
+Towns and rivers, for what is along a line, come from the USGS [Geographic Names
+Information System](https://www.usgs.gov/tools/geographic-names-information-system-gnis)
+(populated places, public domain; acknowledgement of the U.S. Geological Survey requested)
+and [Natural Earth](https://www.naturalearthdata.com/) 1:10m rivers (public domain). Neither
+is dated: they carry today's names. Compose's `places` service loads them into
+`reference.place` and `reference.river` the first time (a ~50 MB download); `docker compose
+run --rm -e FORCE=1 places` reloads. They are not drawn in QGIS.
 
 The connection is the database Compose runs: host `localhost`, port `47119`, database
 `lineage`, user and password `lineage`.
