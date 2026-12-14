@@ -8,6 +8,7 @@ import json
 import re
 import uuid
 from collections import defaultdict
+from dataclasses import dataclass
 
 from psycopg import Connection
 
@@ -20,12 +21,47 @@ def _feature_collection(rows: list[dict]) -> dict:
     return {"type": "FeatureCollection", "features": feats}
 
 
+@dataclass(frozen=True)
+class PlaceFilter:
+    """Sections by place. `near` is (lon, lat, km). County and state are matched in any case
+    against the counties as they stood at the row's first date (as `places` reads them); a
+    river by name against the rivers it crosses."""
+    near: tuple[float, float, float] | None = None
+    county: str | None = None
+    state: str | None = None
+    river: str | None = None
+
+
+_COUNTY_AT = "coalesce(s.time_start, s.time_end, '2000-12-31'::date)"
+
+
+def _place_where(pf: PlaceFilter) -> tuple[list[str], list]:
+    where, args = [], []
+    if pf.near:
+        lon, lat, km = pf.near
+        where.append("ST_DWithin(s.geom::geography, ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography, %s)")
+        args += [lon, lat, km * 1000]
+    if pf.county or pf.state:
+        where.append(f"""EXISTS (SELECT 1 FROM reference.historical_county c
+                                 WHERE ST_Intersects(c.geom, s.geom)
+                                   AND c.start_date <= {_COUNTY_AT} AND c.end_date >= {_COUNTY_AT}
+                                   AND (%s::text IS NULL OR lower(c.name) = lower(%s)
+                                        OR lower(c.full_name) = lower(%s))
+                                   AND (%s::text IS NULL OR lower(c.state_terr) = lower(%s)))""")
+        args += [pf.county, pf.county, pf.county, pf.state, pf.state]
+    if pf.river:
+        where.append("EXISTS (SELECT 1 FROM reference.river r WHERE lower(r.name) = lower(%s) "
+                     "AND ST_Intersects(r.geom, s.geom))")
+        args.append(pf.river)
+    return where, args
+
+
 def sections(conn: Connection, bbox: tuple[float, float, float, float] | None, at: dt.date | None,
-             network: str | None, limit: int, summary: bool = False) -> dict:
+             network: str | None, limit: int, summary: bool = False, place: PlaceFilter | None = None) -> dict:
     """The drawn rows of `qgis.sections`. With `summary`, each row also carries what
     `section_summaries` says of its section; a section drawn as several rows (a proposed
-    cut) says it on each."""
-    where, args = [], []
+    cut) says it on each. With `place`, only the rows it lets through."""
+    where, args = _place_where(place) if place else ([], [])
     if bbox:
         where.append("geom && ST_MakeEnvelope(%s, %s, %s, %s, 4326)")
         args += list(bbox)
@@ -36,7 +72,7 @@ def sections(conn: Connection, bbox: tuple[float, float, float, float] | None, a
         where.append("network = %s")
         args.append(network)
     sql = ("SELECT ST_AsGeoJSON(geom) AS geometry, row_id, section_id, label, network, existed_from, existed_to, "
-           "time_start, time_end, end_status, date_conflict, line_id, diameter, has_candidates FROM qgis.sections"
+           "time_start, time_end, end_status, date_conflict, line_id, diameter, has_candidates FROM qgis.sections s"
            + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY row_id LIMIT %s")
     rows = conn.execute(sql, [*args, limit]).fetchall()
     if summary:
@@ -326,3 +362,67 @@ def history(conn: Connection, network: str | None, feature_id: uuid.UUID | None,
            LIMIT %(limit)s""",
         {"network": network, "feature": feature_id, "attribute": attribute, "since": since, "until": until,
          "limit": limit}).fetchall()
+
+
+# Places -------------------------------------------------------------------------------------
+
+PLACE_SOURCES = {
+    "counties": {"name": "Newberry Library, Atlas of Historical County Boundaries", "present_day": False},
+    "towns": {"name": "USGS Geographic Names Information System, populated places", "present_day": True},
+    "rivers": {"name": "Natural Earth, 1:10m rivers and lake centerlines", "present_day": True},
+}
+
+# The counties' last version ends in 2000; a section with no date is placed as of then.
+LAST_COUNTY_DATE = dt.date(2000, 12, 31)
+
+
+def places(conn: Connection, section_id: uuid.UUID, within_km: float) -> dict | None:
+    """What is along a section as drawn: the counties it crosses as they stood at its date
+    (the first date it is known to exist, else its last), with km of line in each, and so
+    its states; the towns within `within_km` of it, nearest first, with their distance and
+    how far along the line they sit (0 at its first point, 1 at its last); and the rivers it
+    crosses. Towns and rivers carry today's names. What is close enough is the caller's
+    call, from the distances. None when store draws no such section."""
+    drawn = conn.execute(
+        """SELECT ST_Union(geom) AS g, min(time_start) AS start, max(time_end) AS end_
+           FROM qgis.sections WHERE section_id = %s HAVING count(*) > 0""", (section_id,)).fetchone()
+    if not drawn:
+        return None
+    as_of = drawn["start"] or drawn["end_"]
+    on = as_of or LAST_COUNTY_DATE
+    route = drawn["g"]
+    counties = conn.execute(
+        """SELECT initcap(coalesce(c.full_name, c.name)) AS name, c.state_terr AS state, c.fips,
+                  round((ST_Length(ST_Intersection(%(g)s::geometry, c.geom)::geography) / 1000)::numeric, 1)::float
+                      AS km
+           FROM reference.historical_county c
+           WHERE ST_Intersects(c.geom, %(g)s::geometry) AND c.start_date <= %(on)s AND c.end_date >= %(on)s
+           ORDER BY km DESC, name""", {"g": route, "on": on}).fetchall()
+    states: dict[str, float] = defaultdict(float)
+    for c in counties:
+        states[c["state"]] += c["km"]
+    towns = conn.execute(
+        """WITH r AS (SELECT %(g)s::geometry AS g, ST_LineMerge(%(g)s::geometry) AS merged)
+           SELECT p.name, p.state, p.county,
+                  round((ST_Distance(p.geom::geography, r.g::geography) / 1000)::numeric, 2)::float AS km_from_line,
+                  CASE WHEN GeometryType(r.merged) = 'LINESTRING'
+                       THEN round(ST_LineLocatePoint(r.merged, p.geom)::numeric, 3)::float END AS along
+           FROM reference.place p, r
+           WHERE p.geom && ST_Expand(r.g, %(deg)s)
+             AND ST_DWithin(p.geom::geography, r.g::geography, %(m)s)
+           ORDER BY km_from_line, p.name LIMIT 100""",
+        {"g": route, "m": within_km * 1000, "deg": within_km / 50}).fetchall()
+    rivers = conn.execute(
+        """SELECT DISTINCT name FROM reference.river WHERE ST_Intersects(geom, %s::geometry) ORDER BY name""",
+        (route,)).fetchall()
+    return {"section_id": section_id, "as_of": as_of, "within_km": within_km,
+            "states": [{"name": s, "km": round(km, 1)} for s, km in sorted(states.items(), key=lambda x: -x[1])],
+            "counties": counties, "towns": towns, "rivers": rivers, "sources": PLACE_SOURCES}
+
+
+def places_named(conn: Connection, q: str, state: str | None, limit: int) -> list[dict]:
+    """Towns by name, any case, with where they are: for finding sections near one."""
+    return conn.execute(
+        """SELECT name, state, county, ST_X(geom) AS lon, ST_Y(geom) AS lat FROM reference.place
+           WHERE lower(name) = lower(%(q)s) AND (%(state)s::text IS NULL OR lower(state) = lower(%(state)s))
+           ORDER BY state, county, gnis_id LIMIT %(limit)s""", {"q": q, "state": state, "limit": limit}).fetchall()

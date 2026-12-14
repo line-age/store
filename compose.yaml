@@ -45,6 +45,16 @@ services:
     depends_on:
       migrate: {condition: service_completed_successfully}
 
+  places:
+    # Towns (USGS GNIS) and rivers (Natural Earth) for "what is along this line"; downloads
+    # ~50 MB the first time only.
+    build: {context: ., dockerfile: docker/counties.Dockerfile}
+    command: ["load-places"]
+    environment:
+      PG_URL: "PG:host=db port=5432 dbname=lineage user=lineage password=lineage"
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
   api:
     build: .
     environment:
