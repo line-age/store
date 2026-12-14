@@ -14,6 +14,7 @@ from lineage_model import (
     BundleResult,
     CitationRequestDone,
     CitationRequestIn,
+    ClaimCitationAdd,
     ClaimIn,
     ClaimReviewIn,
     ExternalKey,
@@ -130,6 +131,9 @@ def apply_bundle(conn: Connection, who: Principal, b: Bundle) -> BundleResult:
         _remember(conn, c.external_key, "claim", rid)
         done(ref, rid, True)
 
+    for cc in b.claim_citations:
+        add_citation(conn, who, cc, resolve)
+
     for i, link in enumerate(b.links):
         ref = ref_of(link, "links", i)
         if (rid := _existing(conn, link.external_key, "link")):
@@ -150,11 +154,29 @@ def apply_bundle(conn: Connection, who: Principal, b: Bundle) -> BundleResult:
     return BundleResult(ids=ids, created=created)
 
 
+def _finder(conn: Connection, who: Principal, c: ClaimIn) -> uuid.UUID:
+    """The pipeline that found a claim a person accepts as they write it (`found_by`)."""
+    if who.kind != "person":
+        raise HTTPException(403, "only a person accepts what a pipeline found (I-0004)")
+    if c.asserted_by is not None:
+        raise HTTPException(422, "found_by names who asserted the claim; leave asserted_by out")
+    if c.status not in (None, "accepted"):
+        raise HTTPException(422, "a claim written with found_by is accepted as it is written")
+    row = conn.execute("SELECT id FROM store.agent WHERE kind = 'pipeline' AND name = %s",
+                       (c.found_by,)).fetchone()
+    if not row:
+        raise HTTPException(422, f"no pipeline agent named {c.found_by!r}")
+    return row["id"]
+
+
 def insert_claim(conn: Connection, who: Principal, c: ClaimIn, resolve) -> uuid.UUID:
-    agent, kind = _asserter(conn, who, c.asserted_by)
-    status = c.status or ("accepted" if kind == "person" else "candidate")
-    if status == "accepted" and kind != "person":
-        raise HTTPException(422, "a machine's claim starts as a candidate; a person accepts it (I-0004)")
+    if c.found_by is not None:
+        agent, status = _finder(conn, who, c), "accepted"
+    else:
+        agent, kind = _asserter(conn, who, c.asserted_by)
+        status = c.status or ("accepted" if kind == "person" else "candidate")
+        if status == "accepted" and kind != "person":
+            raise HTTPException(422, "a machine's claim starts as a candidate; a person accepts it (I-0004)")
     rid = conn.execute(
         f"""INSERT INTO store.claim (feature_id, attribute_key, value_text, value_num, value_unit, value_geom,
                                     value_feature_id, valid_edtf, start_earliest, start_latest, end_earliest,
@@ -166,7 +188,25 @@ def insert_claim(conn: Connection, who: Principal, c: ClaimIn, resolve) -> uuid.
     for cc in c.citations:
         conn.execute("INSERT INTO store.claim_citation (claim_id, citation_id, role, confidence) "
                      "VALUES (%s, %s, %s, %s)", (rid, resolve(cc.citation), cc.role, cc.confidence))
+    if c.found_by is not None:
+        # the person's accept, as review_claim would write it, in the same transaction
+        conn.execute("INSERT INTO store.review (claim_id, reviewer_id, verdict) VALUES (%s, %s, 'accept')",
+                     (rid, who.agent_id))
     return rid
+
+
+def add_citation(conn: Connection, who: Principal, cc: ClaimCitationAdd, resolve) -> None:
+    """A source for a claim already in store. A person's call, as a review is; it changes
+    nothing about the claim's status."""
+    _person(who)
+    claim_id = resolve(cc.claim)
+    claim = conn.execute("SELECT status FROM store.claim WHERE id = %s FOR UPDATE", (claim_id,)).fetchone()
+    if not claim:
+        raise HTTPException(404, f"no claim {claim_id}")
+    if claim["status"] == "rejected":
+        raise HTTPException(409, "that claim is rejected; it takes no more sources")
+    conn.execute("INSERT INTO store.claim_citation (claim_id, citation_id, role, confidence) VALUES (%s, %s, %s, %s)",
+                 (claim_id, resolve(cc.citation), cc.role, cc.confidence))
 
 
 # Agents -------------------------------------------------------------------------------------
@@ -207,7 +247,7 @@ def upsert_agent(conn: Connection, who: Principal, a: AgentIn) -> tuple[uuid.UUI
 
 def _person(who: Principal) -> None:
     if who.kind != "person":
-        raise HTTPException(403, "reviews are a person's call (I-0004)")
+        raise HTTPException(403, "reviews and added sources are a person's call (I-0004)")
 
 
 def review_claim(conn: Connection, who: Principal, claim_id: uuid.UUID, r: ClaimReviewIn) -> dict:
