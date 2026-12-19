@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import re
 import zipfile
 
@@ -66,3 +67,8 @@ def test_counties_view_has_the_slider_fields(sql):
     assert row["label"] == "La Paz, Arizona"
     assert (str(row["time_start"]), str(row["time_end"])) == ("1983-04-27", "2000-12-31")
     sql.execute("DELETE FROM reference.historical_county WHERE id_num = 1")
+
+
+def test_the_sections_layer_builds_its_rows_before_dropping_empty_lines(sql):
+    plan = sql.execute("EXPLAIN (FORMAT JSON) SELECT row_id FROM qgis.sections").fetchone()["QUERY PLAN"]
+    assert '"CTE Name": "rows"' in json.dumps(plan)
