@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import json
 import re
 import zipfile
 
@@ -69,6 +68,9 @@ def test_counties_view_has_the_slider_fields(sql):
     sql.execute("DELETE FROM reference.historical_county WHERE id_num = 1")
 
 
-def test_the_sections_layer_builds_its_rows_before_dropping_empty_lines(sql):
-    plan = sql.execute("EXPLAIN (FORMAT JSON) SELECT row_id FROM qgis.sections").fetchone()["QUERY PLAN"]
-    assert '"CTE Name": "rows"' in json.dumps(plan)
+def test_the_sections_layer_builds_every_row_before_a_map_window_or_an_empty_line_is_dropped(sql):
+    plan = [r["QUERY PLAN"].strip() for r in sql.execute(
+        "EXPLAIN SELECT row_id FROM qgis.sections WHERE geom && ST_MakeEnvelope(-100, 30, -90, 40, 4326)")]
+    scan = next(i for i, line in enumerate(plan) if line.startswith("->  CTE Scan on all_rows "))
+    assert "CTE all_rows" in plan and plan[scan + 1].startswith("Filter: (geom &&")
+    assert "CTE rows" in plan and any(line.startswith("->  CTE Scan on rows r") for line in plan)
