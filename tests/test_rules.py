@@ -17,6 +17,26 @@ def test_registry_matches_migration(sql):
         assert (r["value_type"], r["cardinality"], tuple(r["feature_kinds"])) == (a.value_type, a.cardinality, a.feature_kinds)
         assert (tuple(r["networks"]) if r["networks"] else None) == a.networks
         assert (tuple(r["enum_values"]) if r["enum_values"] is not None else None) == a.enum_values
+        assert r["fixed_for_life"] == a.fixed_for_life
+        base = sql.execute("SELECT store.base_unit(%s) AS unit", (key,)).fetchone()["unit"]
+        assert base == a.base_unit
+
+
+def test_only_diameter_is_fixed_for_life():
+    assert [k for k, a in ATTRIBUTES.items() if a.fixed_for_life] == ["diameter"]
+
+
+def test_a_many_valued_attribute_cannot_be_fixed_for_life(sql):
+    with pytest.raises(psycopg.errors.CheckViolation), sql.transaction():
+        sql.execute("UPDATE store.attribute SET fixed_for_life = true WHERE key = 'owner'")
+
+
+def test_a_size_is_compared_in_inches_and_nothing_else_is_converted(sql):
+    for key, value, unit, want in [("diameter", 254, "mm", 10), ("diameter", 10, "in", 10),
+                                   ("diameter", 273.05, "mm", 10.75), ("diameter", 12, None, None),
+                                   ("voltage", 69, "kV", None), ("lanes", 2, None, None)]:
+        got = sql.execute("SELECT store.value_norm(%s, %s::numeric, %s) AS n", (key, value, unit)).fetchone()["n"]
+        assert (float(got) if got is not None else None) == want
 
 
 def test_commodity_claims_are_refused(api):
@@ -157,3 +177,12 @@ def test_missing_and_reads(api):
     fc = api["ann"].get("/sections", bbox="-104,32,-103,33", at="1940-01-01")
     assert section in {f["properties"]["section_id"] for f in fc["features"]}
     assert section not in {f["properties"]["section_id"] for f in api["ann"].get("/sections", at="1930-01-01")["features"]}
+
+
+def test_voltage_takes_any_unit_or_none(api):
+    s = sheet(api["ann"], 1937, "1937")
+    section, _ = trace(api["ann"], s, line(HOBBS, JAL), network="electric", as_of="1937")
+    for unit in ("kV", "V", None):
+        api["ann"].post("/bundles", {"citations": [{"ref": "c", "source": s}], "claims": [
+            {"feature": section, "attribute": "voltage", "value_num": 69, "value_unit": unit,
+             "citations": [{"citation": "c", "role": "states"}]}]})

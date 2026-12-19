@@ -7,11 +7,13 @@ here first, then in a new migration.
 
 - **A feature is an identity, nothing more.** Lines, sections, stations, nodes and edges are
   rows with an id. Everything a source says about one is a claim.
-- **There are no fixed attributes.** Name, operator, commodity, route and diameter can all
-  change. "Fixed" only means we have seen one value so far.
-- **Cardinality is per instant, not over all time.** `diameter` is `one`: at most one value
+- **Almost nothing is fixed.** Name, operator, commodity and route can all change. The one
+  exception the registry marks is `diameter` (`fixed_for_life`): a pipe relaid at a new size
+  is a new section, so a section has one diameter for its whole life.
+- **Cardinality is per instant, not over all time.** `operator` is `one`: at most one value
   is true at any moment, but it can change in 1920. `serves` is `many`. Two `one` claims with
-  overlapping validity are a disagreement, and both are kept.
+  overlapping validity are a disagreement, and both are kept. Two different values of a
+  fixed-for-life attribute disagree whatever their dates.
 - **One citation supports many claims.** A trade-press passage stating a diameter, an
   operator and a new station is one citation and several claims.
 - **Facts and judgements are separate (I-0005).** Citations and the claims they support are
@@ -88,6 +90,7 @@ erDiagram
         text_arr feature_kinds
         text_arr networks
         text_arr enum_values "enum attributes"
+        boolean fixed_for_life "one value for a section's whole life"
     }
     CLAIM {
         uuid id PK
@@ -211,12 +214,20 @@ Not drawn:
 | `status` | all | enum: proposed, permitted, under_construction, operational, maintenance, decommissioned | one |
 | `route` | section | geometry (LineString) | one |
 | `location` | station, node | geometry (Point) or place text | one |
-| `diameter` | section (pipelines) | quantity | one |
-| `voltage` | section (electric) | quantity | one |
-| `gauge`, `lanes` | section (road, rail) | quantity | one |
+| `diameter` | section (pipelines) | quantity, in `in` or `mm`, above 0 | one |
+| `voltage` | section (electric) | quantity, above 0 | one |
+| `gauge`, `lanes` | section (road, rail) | quantity, above 0 | one |
 | `station_kind` | station | enum: pump, compressor, substation, terminal, intake, delivery | one |
 | `serves` | station | feature (section) | many |
 | `flow_direction` | edge | enum: forward, reverse, both (relative to from/to) | one |
+
+One more entry says how values compare. `fixed_for_life` marks an attribute a section has
+one value of for its whole life: only `diameter`. Two different diameters on one section
+disagree whatever their dates. An attribute cannot be both many-valued and fixed for life.
+
+Sizes are compared and sorted in inches: 254 mm and 10 in are one size (`store.value_norm`,
+to a thousandth; `store.base_unit` names the unit). No other quantity is converted yet;
+voltage, gauge and lanes are compared as written.
 
 `commodity` has no allowed values yet, so the store refuses every commodity claim. A
 feature's `network` already says what it carries in nearly every case; the attribute stays
@@ -244,8 +255,9 @@ claims, each linked to that citation:
 | station ST1 | `station_kind` | pump | from 1920-10 |
 | station ST1 | `serves` | S1 | from 1920-10 |
 
-An earlier citation supports S1 `diameter` 6 in for 1898..1920. The two don't conflict
-because their intervals don't overlap.
+An earlier citation supports S1 `operator` Baz Pipe Co. for 1898..1920. The two don't
+conflict because their intervals don't overlap. An earlier `diameter` of 6 in on S1 would
+conflict with the 20 in whatever its dates: the relaid pipe is a new section.
 
 ## The research partner's columns
 
