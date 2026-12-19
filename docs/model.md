@@ -7,11 +7,13 @@ here first, then in a new migration.
 
 - **A feature is an identity, nothing more.** Lines, sections, stations, nodes and edges are
   rows with an id. Everything a source says about one is a claim.
-- **There are no fixed attributes.** Name, operator, commodity, route and diameter can all
-  change. "Fixed" only means we have seen one value so far.
-- **Cardinality is per instant, not over all time.** `diameter` is `one`: at most one value
+- **Almost nothing is fixed.** Name, operator, commodity and route can all change. The one
+  exception the registry marks is `diameter` (`fixed_for_life`): a pipe relaid at a new size
+  is a new section, so a section has one diameter for its whole life.
+- **Cardinality is per instant, not over all time.** `operator` is `one`: at most one value
   is true at any moment, but it can change in 1920. `serves` is `many`. Two `one` claims with
-  overlapping validity are a disagreement, and both are kept.
+  overlapping validity are a disagreement, and both are kept. Two different values of a
+  fixed-for-life attribute disagree whatever their dates.
 - **One citation supports many claims.** A trade-press passage stating a diameter, an
   operator and a new station is one citation and several claims.
 - **Facts and judgements are separate (I-0005).** Citations and the claims they support are
@@ -88,11 +90,10 @@ erDiagram
         text_arr feature_kinds
         text_arr networks
         text_arr enum_values "enum attributes"
-        text_arr units "quantity: allowed units"
-        numeric min_value "quantity: must be above"
+        jsonb units "quantity: each allowed unit and how many make one base unit"
+        numeric more_than "quantity: a value must be more than it"
         boolean fixed_for_life "one value for a section's whole life"
-        text base_unit "quantity: the unit values are compared in"
-        jsonb unit_factors "quantity: how many of each unit make one base unit"
+        boolean from_line "a section with none of its own reads its line's"
     }
     CLAIM {
         uuid id PK
@@ -229,12 +230,50 @@ A client checks its own writes against the same registry as JSON:
 `python -m lineage_model.attributes` writes it, and Studio and its Agent vendor that file.
 A diameter needs its unit because the sources give both inches and millimetres.
 
-Two more entries say how values compare. `fixed_for_life` marks an attribute a section has
-one value of for its whole life: only `diameter`, since a pipe relaid at a new size is a new
-section, so two different diameters on one section disagree whatever their dates. A
-quantity's `base_unit` and `unit_factors` say what unit it is compared and sorted in, and
-how many of each allowed unit make one: diameter is compared in inches, so 254 mm and 10 in
-are one size (`store.value_norm`, to a thousandth). Voltage is not converted yet.
+Three more entries say how values compare and where a section's come from.
+
+- `fixed_for_life` marks an attribute a section has one value of for its whole life: only
+  `diameter`. Two different diameters on one section disagree whatever their dates. An
+  attribute cannot be both many-valued and fixed for life.
+- `units` is, for a quantity, each unit it may be written in and how many of it make one
+  base unit: diameter is `{"in": 1, "mm": 25.4}`. The base unit is the one whose number is
+  1 (`store.base_unit`); values are compared and sorted in it, so 254 mm and 10 in are one
+  size (`store.value_norm`, to a thousandth). With no `units` any unit, or none, is taken
+  and values are compared as written: voltage, gauge and lanes, until there is data to
+  decide their units from.
+- `from_line` marks what a section with no claim of its own reads from its line: name,
+  owner and operator.
+
+`more_than` is a quantity's lower bound; the bound itself is refused (a diameter of 0 is).
+
+### What store keeps of each section
+
+`store.section_attribute` is derived from the claims and links: one row per accepted claim
+that describes a drawn section. It has no history of its own and can always be made again
+(`lineage-store attributes rebuild`). A registry change (a new unit, a changed
+cardinality) needs that rebuild; nothing else does.
+
+| Where a row comes from | Marked |
+| --- | --- |
+| The section's own accepted claims | |
+| Claims of a feature merged into it, or of the section it was split from (confirmed `same_as`, `split_into`) | `inherited` |
+| Its line's claims for a `from_line` attribute: every value of a many-valued one, and a one-valued one only when the section has none of its own | `inherited`, `from_line` |
+
+A route gives no row. A section's own rows and its line's rows are never compared with
+each other.
+
+| Column | Rule |
+| --- | --- |
+| `value_norm` | The number in the base unit. NULL when the attribute has no `units`, or the claim has no unit or one that is not converted |
+| `seen` | The dates the source speaks to. Unbounded when the claim has no dates |
+| `may_hold` | When the value might have held. Unbounded for a fixed-for-life attribute. For a one-valued attribute that can change, it ends when a different value was seen after it and starts when a different value was seen before it |
+| `conflict` | Many-valued: never. Fixed for life: another row has a different value. Otherwise: another row has a different value and their `seen` overlap |
+
+Two values are the same when their numbers in the base unit are equal, or, with no base
+unit, when they are written the same. Text is compared exactly: case and spaces count. A
+size written before units were required (no unit) has no `value_norm`: it disagrees with a
+different number and agrees with the same one, and the sections layer shows no diameter
+for a section whose only size is such a claim.
 
 `commodity` has no allowed values yet, so the store refuses every commodity claim. A
 feature's `network` already says what it carries in nearly every case; the attribute stays
@@ -262,8 +301,9 @@ claims, each linked to that citation:
 | station ST1 | `station_kind` | pump | from 1920-10 |
 | station ST1 | `serves` | S1 | from 1920-10 |
 
-An earlier citation supports S1 `diameter` 6 in for 1898..1920. The two don't conflict
-because their intervals don't overlap.
+An earlier citation supports S1 `operator` Baz Pipe Co. for 1898..1920. The two don't
+conflict because their intervals don't overlap. An earlier `diameter` of 6 in on S1 would
+conflict with the 20 in whatever its dates: the relaid pipe is a new section.
 
 ## The research partner's columns
 
