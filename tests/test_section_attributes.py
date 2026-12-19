@@ -48,7 +48,7 @@ ROWS = """SELECT attribute_key, coalesce(value_text, trim_scale(value_num)::text
                  AS value, trim_scale(value_norm) AS norm,
                  lower(seen) AS seen_from, upper(seen) - 1 AS seen_to,
                  lower(may_hold) AS from, upper(may_hold) - 1 AS to, isempty(may_hold) AS never,
-                 conflict, claim_id::text, inherited, from_line
+                 conflict, claim_id::text, inherited
           FROM {source}
           WHERE section_id = %s AND (%s::text IS NULL OR attribute_key = %s)
           ORDER BY attribute_key, value, seen_from NULLS FIRST, claim_id"""
@@ -73,8 +73,7 @@ def test_an_accepted_claim_gives_a_row_and_a_candidate_none(api, sql):
     k = fact(api["ann"], s, "operator", "Acme Pipe Co.")
     fact(api["cite"], s, "operator", "Delta Gas Co.")             # a tool's claim waits as a candidate
     [r] = kept(sql, s, "operator")
-    assert (r["value"], r["claim_id"], r["inherited"], r["from_line"], r["conflict"]) == (
-        "Acme Pipe Co.", k, False, False, False)
+    assert (r["value"], r["claim_id"], r["inherited"], r["conflict"]) == ("Acme Pipe Co.", k, False, False)
 
 
 def test_a_route_gives_no_row(api, sql):
@@ -102,44 +101,15 @@ def test_a_merged_section_has_no_rows_and_lends_its_claims(api, sql):
     api["ann"].post(f"/links/{link}/reviews", {"verdict": "confirm"})
     assert kept(sql, merged) == []
     [r] = kept(sql, kept_one, "operator")
-    assert (r["claim_id"], r["inherited"], r["from_line"]) == (k, True, False)
+    assert (r["claim_id"], r["inherited"]) == (k, True)
 
 
-def test_a_sections_own_operator_keeps_its_lines_out_and_owners_combine(api, sql):
+def test_a_lines_claims_give_its_sections_no_rows(api, sql):
     s, ln = section(api["ann"]), new_line(api["ann"])
     join(api["ann"], s, ln)
     fact(api["ann"], ln, "operator", "Acme Pipe Co.")
-    fact(api["ann"], s, "operator", "Delta Gas Co.")
-    fact(api["ann"], ln, "owner", "Acme Pipe Co.")
-    fact(api["ann"], s, "owner", "Delta Gas Co.")
-    assert [(r["value"], r["from_line"]) for r in kept(sql, s, "operator")] == [("Delta Gas Co.", False)]
-    assert [(r["value"], r["from_line"], r["conflict"]) for r in kept(sql, s, "owner")] == [
-        ("Acme Pipe Co.", True, False), ("Delta Gas Co.", False, False)]
-
-
-def test_a_section_takes_its_lines_operator_but_not_its_status(api, sql):
-    s, ln = section(api["ann"]), new_line(api["ann"])
-    join(api["ann"], s, ln)
-    k = fact(api["ann"], ln, "operator", "Acme Pipe Co.")
     fact(api["ann"], ln, "name", "Example line")
-    fact(api["ann"], ln, "status", "operational")
-    rows = kept(sql, s)
-    assert sorted((r["attribute_key"], r["value"], r["from_line"]) for r in rows) == [
-        ("name", "Example line", True), ("operator", "Acme Pipe Co.", True), ("status", "operational", False)]
-    assert next(r for r in rows if r["attribute_key"] == "operator")["claim_id"] == k
-
-
-def test_an_operator_two_merges_back_is_the_sections_own(api, sql):
-    a, b, c, ln = section(api["ann"]), section(api["ann"]), section(api["ann"]), new_line(api["ann"])
-    fact(api["ann"], a, "operator", "Delta Gas Co.")
-    for frm, to in ((a, b), (b, c)):
-        link = api["trace"].post("/bundles", {"links": [{"ref": "l", "from": frm, "to": to,
-                                                         "relation": "same_as", "score": 0.9}]})["ids"]["l"]
-        api["ann"].post(f"/links/{link}/reviews", {"verdict": "confirm"})
-    join(api["ann"], c, ln)
-    fact(api["ann"], ln, "operator", "Acme Pipe Co.")
-    assert [(r["value"], r["inherited"], r["from_line"]) for r in kept(sql, c, "operator")] == [
-        ("Delta Gas Co.", True, False)]
+    assert kept(sql, s, "operator") == [] and kept(sql, s, "name") == []
 
 
 def test_two_sizes_disagree_whatever_their_years(api, sql):
@@ -164,28 +134,10 @@ def test_a_size_is_for_the_whole_life(api, sql):
     assert (r["seen_from"], r["seen_to"], r["from"], r["to"]) == (D(1950, 1, 1), D(1950, 12, 31), None, None)
 
 
-def unitless_size(sql, s, like, value):
-    sql.execute("ALTER TABLE store.claim DISABLE TRIGGER claim_fits_attribute")
-    try:
-        with sql.transaction():
-            new = sql.execute("""INSERT INTO store.claim (feature_id, attribute_key, value_num, status, asserted_by)
-                                 SELECT feature_id, attribute_key, %s, status, asserted_by FROM store.claim
-                                 WHERE id = %s RETURNING id""", (value, like)).fetchone()["id"]
-            sql.execute("""INSERT INTO store.claim_citation (claim_id, citation_id, role)
-                           SELECT %s, citation_id, role FROM store.claim_citation WHERE claim_id = %s""", (new, like))
-    finally:
-        sql.execute("ALTER TABLE store.claim ENABLE TRIGGER claim_fits_attribute")
-
-
-def size_claim(sql, s):
-    return sql.execute("SELECT id FROM store.claim WHERE feature_id = %s AND attribute_key = 'diameter'",
-                       (s,)).fetchone()["id"]
-
-
 def test_a_size_without_a_unit_disagrees_with_a_different_number(api, sql):
     s = section(api["ann"])
     fact(api["ann"], s, "diameter", 12, value_unit="in")
-    unitless_size(sql, s, size_claim(sql, s), 10)
+    fact(api["ann"], s, "diameter", 10)
     assert [(r["value"], r["norm"], r["conflict"]) for r in kept(sql, s, "diameter")] == [
         ("10", None, True), ("12 in", 12, True)]
 
@@ -193,7 +145,7 @@ def test_a_size_without_a_unit_disagrees_with_a_different_number(api, sql):
 def test_a_size_without_a_unit_agrees_with_the_same_number(api, sql):
     s = section(api["ann"])
     fact(api["ann"], s, "diameter", 12, value_unit="in")
-    unitless_size(sql, s, size_claim(sql, s), 12)
+    fact(api["ann"], s, "diameter", 12)
     assert [(r["value"], r["norm"], r["conflict"]) for r in kept(sql, s, "diameter")] == [
         ("12", None, False), ("12 in", 12, False)]
 
@@ -213,17 +165,6 @@ def test_operators_seen_in_one_year_disagree_and_in_two_years_follow_each_other(
     fact(api["ann"], t, "operator", "Delta Gas Co.", by("1945"))
     assert {r["conflict"] for r in kept(sql, s, "operator")} == {True}
     assert {r["conflict"] for r in kept(sql, t, "operator")} == {False}
-
-
-def test_a_lines_two_operators_disagree_on_a_section_without_its_own(api, sql):
-    s, own, ln = section(api["ann"]), section(api["ann"]), new_line(api["ann"])
-    join(api["ann"], s, ln)
-    join(api["ann"], own, ln)
-    fact(api["ann"], ln, "operator", "Acme Pipe Co.")
-    fact(api["ann"], ln, "operator", "Delta Gas Co.")
-    fact(api["ann"], own, "operator", "Delta Gas Co.")
-    assert [(r["from_line"], r["conflict"]) for r in kept(sql, s, "operator")] == [(True, True), (True, True)]
-    assert [(r["from_line"], r["conflict"]) for r in kept(sql, own, "operator")] == [(False, False)]
 
 
 def test_an_undated_operator_disagrees_with_a_dated_one_and_may_hold_any_time(api, sql):
@@ -297,10 +238,9 @@ def test_the_kept_rows_have_no_history(sql):
                               AND tgname = 'audit'""").fetchone()
 
 
-def test_split_pieces_take_the_parents_claims_and_line(api, sql):
-    s, ln = section(api["ann"]), new_line(api["ann"])
-    join(api["ann"], s, ln)
-    fact(api["ann"], ln, "operator", "Acme Pipe Co.")
+def test_split_pieces_take_the_parents_claims(api, sql):
+    s = section(api["ann"])
+    fact(api["ann"], s, "operator", "Acme Pipe Co.")
     fact(api["ann"], s, "diameter", 16, value_unit="in")
     _, link = removal(api["ann"], line(MID, JAL), s, relation="overlaps", score=0.98)
     out = api["bob"].post(f"/links/{link}/reviews", {"verdict": "confirm"})
@@ -330,60 +270,6 @@ def test_correcting_a_size_clears_the_disagreement(api, sql):
     api["bob"].post(f"/claims/{small}/reviews", {
         "verdict": "correct", "replacement": {"value_num": 20, "value_unit": "in"}})
     assert [(r["value"], r["conflict"]) for r in kept(sql, s, "diameter")] == [("20 in", False), ("20 in", False)]
-
-
-def test_rejecting_a_sections_own_operator_brings_its_lines_back(api, sql):
-    s, ln = section(api["ann"]), new_line(api["ann"])
-    join(api["ann"], s, ln)
-    fact(api["ann"], ln, "operator", "Acme Pipe Co.")
-    own = fact(api["ann"], s, "operator", "Delta Gas Co.")
-    assert values(sql, s, "operator") == ["Delta Gas Co."]
-    api["ann"].post(f"/claims/{own}/reviews", {"verdict": "reject"})
-    assert [(r["value"], r["from_line"]) for r in kept(sql, s, "operator")] == [("Acme Pipe Co.", True)]
-
-
-def test_a_lines_operator_reaches_its_sections_and_a_move_swaps_it(api, sql):
-    s, p, q = section(api["ann"]), new_line(api["ann"]), new_line(api["ann"])
-    join(api["ann"], s, p)
-    fact(api["ann"], p, "operator", "Acme Pipe Co.")
-    fact(api["ann"], q, "operator", "Delta Gas Co.")
-    assert values(sql, s, "operator") == ["Acme Pipe Co."]
-    old = sql.execute("SELECT id FROM store.feature_link WHERE from_feature_id = %s AND to_feature_id = %s",
-                      (s, p)).fetchone()["id"]
-    api["ann"].post("/bundles", {"reviews": [{"link": str(old), "verdict": "reject"}],
-                                 "links": [{"from": s, "to": q, "relation": "part_of", "status": "confirmed"}]})
-    assert values(sql, s, "operator") == ["Delta Gas Co."]
-
-
-def test_a_tools_line_operator_reaches_no_section_until_accepted(api, sql):
-    a, b, own, ln = section(api["ann"]), section(api["ann"]), section(api["ann"]), new_line(api["ann"])
-    for s in (a, b, own):
-        join(api["ann"], s, ln)
-    fact(api["ann"], own, "operator", "Delta Gas Co.")
-    k = fact(api["cite"], ln, "operator", "Acme Pipe Co.")
-    assert values(sql, a, "operator") == [] and values(sql, b, "operator") == []
-    api["ann"].post(f"/claims/{k}/reviews", {"verdict": "accept"})
-    assert values(sql, a, "operator") == ["Acme Pipe Co."] == values(sql, b, "operator")
-    assert values(sql, own, "operator") == ["Delta Gas Co."]
-
-
-def test_moving_one_section_rewrites_only_its_rows(api, sql):
-    stay, move, p, q = section(api["ann"]), section(api["ann"]), new_line(api["ann"]), new_line(api["ann"])
-    join(api["ann"], stay, p)
-    join(api["ann"], move, p)
-    fact(api["ann"], p, "operator", "Acme Pipe Co.")
-
-    def row_versions(s):
-        return {r["ctid"] for r in sql.execute("SELECT ctid::text FROM store.section_attribute WHERE section_id = %s",
-                                               (s,)).fetchall()}
-
-    before = row_versions(stay)
-    old = sql.execute("SELECT id FROM store.feature_link WHERE from_feature_id = %s AND to_feature_id = %s",
-                      (move, p)).fetchone()["id"]
-    api["ann"].post("/bundles", {"reviews": [{"link": str(old), "verdict": "reject"}],
-                                 "links": [{"from": move, "to": q, "relation": "part_of", "status": "confirmed"}]})
-    assert row_versions(stay) == before
-    assert values(sql, move, "operator") == []
 
 
 @pytest.mark.parametrize("keep", ["to", "from"])
@@ -494,15 +380,6 @@ def test_an_undated_operator_neither_caps_nor_is_capped(api, sql):
     fact(api["ann"], s, "operator", "Acme Pipe Co.", by("1937"))
     undated(api["ann"], s, "operator", "Delta Gas Co.")
     assert spans(sql, s, "operator") == {"Acme Pipe Co.": (None, None), "Delta Gas Co.": (None, None)}
-
-
-def test_a_lines_operators_cap_each_other_on_its_sections(api, sql):
-    s, ln = section(api["ann"]), new_line(api["ann"])
-    join(api["ann"], s, ln)
-    fact(api["ann"], ln, "operator", "Acme Pipe Co.", by("1937"))
-    fact(api["ann"], ln, "operator", "Delta Gas Co.", by("1945"))
-    assert spans(sql, s, "operator") == {"Acme Pipe Co.": (None, D(1945, 12, 31)),
-                                         "Delta Gas Co.": (D(1937, 1, 1), None)}
 
 
 def test_rejecting_the_later_operator_widens_the_earlier_again(api, sql):

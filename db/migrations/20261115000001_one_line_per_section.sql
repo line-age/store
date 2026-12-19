@@ -21,11 +21,16 @@ BEGIN
     WHERE f.id = NEW.feature_id AND f.kind = 'line';
     RETURN NULL;
 END $$;
-CREATE TRIGGER line_label AFTER INSERT OR UPDATE OF status ON store.claim
-    FOR EACH ROW WHEN (NEW.attribute_key = 'name') EXECUTE FUNCTION store.line_label();
+CREATE TRIGGER line_label AFTER INSERT ON store.claim
+    FOR EACH ROW WHEN (NEW.attribute_key = 'name' AND NEW.status = 'accepted')
+    EXECUTE FUNCTION store.line_label();
+CREATE TRIGGER line_label_decided AFTER UPDATE OF status ON store.claim
+    FOR EACH ROW WHEN (NEW.attribute_key = 'name' AND (OLD.status = 'accepted' OR NEW.status = 'accepted'))
+    EXECUTE FUNCTION store.line_label();
 
 -- migrate:down
 
+DROP TRIGGER line_label_decided ON store.claim;
 DROP TRIGGER line_label ON store.claim;
 DROP FUNCTION store.line_label();
 DROP INDEX store.feature_link_one_line;

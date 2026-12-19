@@ -5,11 +5,8 @@
 --
 -- One row per accepted claim that describes a drawn section: its own claims, those of the
 -- features it takes claims from (confirmed `same_as` and `split_into`, as
--- store.claim_scope_for), and the name, owner and operator of its line (store.section_line_for).
--- Route claims give none; the route is on the layer already. A line's name or operator
--- gives a row only when the section has none of its own; a line's owners count beside the
--- section's own, as owners are joint. Claims that disagree each keep their row: they are the
--- evidence.
+-- store.claim_scope_for). Route claims give none; the route is on the layer already. Claims
+-- that disagree each keep their row: they are the evidence.
 --
 -- Each row says:
 --
@@ -20,17 +17,31 @@
 --   "began May 1931". A claim with neither may have been seen at any time.
 -- - `may_hold`: when the value may have held, `start_earliest` to `end_latest`, open where
 --   they are NULL. An attribute fixed for a section's life holds for all of it.
--- - `conflict`: another row of the same set disagrees. The section's own rows and its
---   line's rows are two sets, never compared with each other. Many-valued attributes never
---   disagree. One fixed for life (diameter) disagrees with any other size, whatever the
+-- - `conflict`: another row disagrees. Many-valued attributes never disagree. One fixed for life (diameter) disagrees with any other size, whatever the
 --   dates. Any other one-valued attribute disagrees with a different value seen in
 --   overlapping dates. Not the layer's `date_conflict`, which keeps its own meaning.
--- - `claim_id`, `inherited` (the claim is another feature's) and `from_line` (it is the
---   section's line's): where the row came from.
+-- - `claim_id` and `inherited` (the claim is another feature's): where the row came from.
 --
 -- The rows are derived: they have no history of their own (the claims' covers them), and
 -- store.section_attribute_rows works them out from the claims and links alone, so they can
 -- always be checked against, or rebuilt from, it.
+
+CREATE OR REPLACE FUNCTION store.claim_scope_for(ids uuid[])
+RETURNS TABLE (section_id uuid, feature_id uuid)
+LANGUAGE sql STABLE AS $$
+    WITH RECURSIVE scope (section_id, feature_id, depth) AS (
+        (SELECT s.feature_id, s.feature_id, 0 FROM store.section s WHERE ids IS NULL
+         UNION ALL
+         SELECT s.feature_id, s.feature_id, 0 FROM unnest(ids) u JOIN store.section s ON s.feature_id = u)
+        UNION
+        SELECT sc.section_id, l.from_feature_id, sc.depth + 1
+        FROM scope sc
+        JOIN store.feature_link l ON l.to_feature_id = sc.feature_id
+            AND l.relation IN ('same_as', 'split_into') AND l.status = 'confirmed'
+        WHERE sc.depth < 20
+    )
+    SELECT DISTINCT section_id, feature_id FROM scope
+$$;
 
 CREATE TABLE store.section_attribute (
     section_id       uuid NOT NULL,
@@ -45,7 +56,6 @@ CREATE TABLE store.section_attribute (
     conflict         boolean NOT NULL,
     claim_id         uuid NOT NULL,
     inherited        boolean NOT NULL,
-    from_line        boolean NOT NULL,
     PRIMARY KEY (section_id, claim_id)
 );
 CREATE INDEX section_attribute_text ON store.section_attribute (attribute_key, value_text);
@@ -70,50 +80,41 @@ CREATE TRIGGER section_attribute_kept BEFORE INSERT OR UPDATE OR DELETE OR TRUNC
 CREATE FUNCTION store.section_attribute_rows(ids uuid[])
 RETURNS SETOF store.section_attribute
 LANGUAGE sql STABLE AS $$
-    WITH drawn AS (   -- as store.drawn_section: an accepted route, not a removal, not merged or split away
+    WITH asked AS (
+        SELECT s.feature_id FROM store.section s WHERE ids IS NULL
+        UNION
+        SELECT s.feature_id FROM unnest(ids) u JOIN store.section s ON s.feature_id = u
+    ),
+    drawn AS (
         SELECT s.feature_id AS section_id
-        FROM store.section s
-        WHERE (ids IS NULL OR s.feature_id = ANY (ids))
-          AND EXISTS (SELECT 1 FROM store.claim c WHERE c.feature_id = s.feature_id
+        FROM asked s
+        WHERE EXISTS (SELECT 1 FROM store.claim c WHERE c.feature_id = s.feature_id
                       AND c.attribute_key = 'route' AND c.status = 'accepted')
-          AND NOT EXISTS (SELECT 1 FROM store.removal rm WHERE rm.feature_id = s.feature_id)
+          AND NOT EXISTS (SELECT 1 FROM store.claim c
+                          JOIN store.claim_citation cc ON cc.claim_id = c.id AND cc.role = 'map_omits'
+                          WHERE c.feature_id = s.feature_id AND c.attribute_key = 'status'
+                            AND c.value_text = 'decommissioned')
           AND NOT EXISTS (SELECT 1 FROM store.feature_link l WHERE l.from_feature_id = s.feature_id
                           AND l.status = 'confirmed' AND l.relation IN ('same_as', 'split_into'))
     ),
-    own AS (
-        SELECT sc.section_id, c.*, sc.feature_id <> sc.section_id AS inherited, false AS from_line
+    dated AS (
+        SELECT sc.section_id, c.attribute_key, c.value_text, c.value_num, c.value_unit, c.value_feature_id,
+               c.id AS claim_id, sc.feature_id <> sc.section_id AS inherited, a.cardinality, a.fixed_for_life,
+               store.value_norm(c.attribute_key, c.value_num, c.value_unit) AS value_norm,
+               CASE WHEN coalesce(c.start_latest, c.end_earliest) IS NULL THEN daterange(NULL, NULL)
+                    ELSE daterange(least(c.start_latest, c.end_earliest),
+                                   greatest(c.start_latest, c.end_earliest), '[]') END AS seen,
+               CASE WHEN a.fixed_for_life THEN daterange(NULL, NULL)
+                    WHEN c.start_earliest > c.end_latest THEN daterange(c.end_latest, c.start_earliest, '[]')
+                    ELSE daterange(c.start_earliest, c.end_latest, '[]') END AS may_hold
         FROM store.claim_scope_for(ids) sc
         JOIN drawn d ON d.section_id = sc.section_id
         JOIN store.claim c ON c.feature_id = sc.feature_id AND c.status = 'accepted'
+        JOIN store.attribute a ON a.key = c.attribute_key
         WHERE c.attribute_key <> 'route'
     ),
-    -- what a person writes on a line: its name, owner and operator
-    piped AS (
-        SELECT sl.section_id, c.*, true AS inherited, true AS from_line
-        FROM store.section_line_for(ids) sl
-        JOIN drawn d ON d.section_id = sl.section_id
-        JOIN store.claim c ON c.feature_id = sl.line_id AND c.status = 'accepted'
-            AND c.attribute_key IN ('name', 'owner', 'operator')
-        WHERE c.attribute_key = 'owner'
-           OR NOT EXISTS (SELECT 1 FROM own o WHERE o.section_id = sl.section_id
-                          AND o.attribute_key = c.attribute_key)
-    ),
-    dated AS (
-        SELECT x.section_id, x.attribute_key, x.value_text, x.value_num, x.value_unit, x.value_feature_id,
-               x.id AS claim_id, x.inherited, x.from_line, a.cardinality, a.fixed_for_life,
-               CASE WHEN x.value_num IS NOT NULL
-                    THEN store.value_norm(x.attribute_key, x.value_num, x.value_unit) END AS value_norm,
-               CASE WHEN coalesce(x.start_latest, x.end_earliest) IS NULL THEN daterange(NULL, NULL)
-                    ELSE daterange(least(x.start_latest, x.end_earliest),
-                                   greatest(x.start_latest, x.end_earliest), '[]') END AS seen,
-               CASE WHEN a.fixed_for_life THEN daterange(NULL, NULL)
-                    WHEN x.start_earliest > x.end_latest THEN daterange(x.end_latest, x.start_earliest, '[]')
-                    ELSE daterange(x.start_earliest, x.end_latest, '[]') END AS may_hold
-        FROM (SELECT * FROM own UNION ALL SELECT * FROM piped) x
-        JOIN store.attribute a ON a.key = x.attribute_key
-    ),
-    keyed AS (   -- what two rows compare to be the same value
-        SELECT d.*, coalesce(d.value_norm::text, d.value_text,
+    keyed AS (
+        SELECT d.*, coalesce(trim_scale(d.value_norm)::text, d.value_text,
                              trim_scale(d.value_num)::text || coalesce(' ' || d.value_unit, ''),
                              d.value_feature_id::text) AS same
         FROM dated d
@@ -121,15 +122,19 @@ LANGUAGE sql STABLE AS $$
     judged AS (
         SELECT k.section_id, k.claim_id,
                coalesce(bool_or(CASE WHEN k.cardinality = 'many' THEN false
-                                     WHEN k.fixed_for_life THEN k.value_norm <> o.value_norm
-                                     ELSE o.same <> k.same AND o.seen && k.seen END), false) AS conflict
+                                     WHEN k.fixed_for_life THEN o.same <> k.same
+                                     ELSE o.same <> k.same AND o.seen && k.seen END), false) AS conflict,
+               max(lower(o.seen)) FILTER (WHERE k.cardinality = 'one' AND NOT k.fixed_for_life
+                                          AND o.same <> k.same AND o.seen << k.seen) AS held_from,
+               min(upper(o.seen)) FILTER (WHERE k.cardinality = 'one' AND NOT k.fixed_for_life
+                                          AND o.same <> k.same AND o.seen >> k.seen) AS held_to
         FROM keyed k
         LEFT JOIN keyed o ON o.section_id = k.section_id AND o.attribute_key = k.attribute_key
-            AND o.from_line = k.from_line AND o.claim_id <> k.claim_id
+            AND o.claim_id <> k.claim_id
         GROUP BY k.section_id, k.claim_id
     )
     SELECT k.section_id, k.attribute_key, k.value_text, k.value_num, k.value_unit, k.value_feature_id,
-           k.value_norm, k.seen, k.may_hold, j.conflict, k.claim_id, k.inherited, k.from_line
+           k.value_norm, k.seen, k.may_hold * daterange(j.held_from, j.held_to), j.conflict, k.claim_id, k.inherited
     FROM keyed k
     JOIN judged j ON j.section_id = k.section_id AND j.claim_id = k.claim_id
 $$;
@@ -198,33 +203,46 @@ BEGIN
     END IF;
     RETURN NULL;
 END $$;
-CREATE TRIGGER section_attribute_note AFTER INSERT OR UPDATE OF status, feature_id ON store.claim
-    FOR EACH ROW EXECUTE FUNCTION store.section_attribute_note_claim();
+CREATE TRIGGER section_attribute_note AFTER INSERT ON store.claim
+    FOR EACH ROW WHEN (NEW.status = 'accepted') EXECUTE FUNCTION store.section_attribute_note_claim();
+CREATE TRIGGER section_attribute_note_change AFTER UPDATE OF status, feature_id ON store.claim
+    FOR EACH ROW WHEN (OLD.status = 'accepted' OR NEW.status = 'accepted'
+                       OR OLD.feature_id IS DISTINCT FROM NEW.feature_id)
+    EXECUTE FUNCTION store.section_attribute_note_claim();
 
 -- A `map_omits` citation makes a feature a removal; no other citation changes a row.
 CREATE FUNCTION store.section_attribute_note_citation() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-    PERFORM store.section_attribute_note(ARRAY(SELECT feature_id FROM store.claim WHERE id = NEW.claim_id));
+    IF TG_OP = 'UPDATE' THEN
+        PERFORM store.section_attribute_note(ARRAY(
+            SELECT feature_id FROM store.claim WHERE id IN (OLD.claim_id, NEW.claim_id)));
+    ELSE
+        PERFORM store.section_attribute_note(ARRAY(SELECT feature_id FROM store.claim WHERE id = NEW.claim_id));
+    END IF;
     RETURN NULL;
 END $$;
 CREATE TRIGGER section_attribute_note AFTER INSERT ON store.claim_citation
     FOR EACH ROW WHEN (NEW.role = 'map_omits') EXECUTE FUNCTION store.section_attribute_note_citation();
+CREATE TRIGGER section_attribute_note_change AFTER UPDATE ON store.claim_citation
+    FOR EACH ROW WHEN (OLD.role = 'map_omits' OR NEW.role = 'map_omits')
+    EXECUTE FUNCTION store.section_attribute_note_citation();
 
--- A merge or split touches both ends; a membership only its section, so a move never
--- rebuilds every section of either line.
+-- A merge or split touches both ends.
 CREATE FUNCTION store.section_attribute_note_link() RETURNS trigger
 LANGUAGE plpgsql AS $$
+DECLARE
+    l store.feature_link;
 BEGIN
-    IF NEW.relation = 'part_of' THEN
-        PERFORM store.section_attribute_note(ARRAY[NEW.from_feature_id]);
-    ELSE
-        PERFORM store.section_attribute_note(ARRAY[NEW.from_feature_id, NEW.to_feature_id]);
-    END IF;
+    IF TG_OP = 'DELETE' THEN l := OLD; ELSE l := NEW; END IF;
+    PERFORM store.section_attribute_note(ARRAY[l.from_feature_id, l.to_feature_id]);
     RETURN NULL;
 END $$;
 CREATE TRIGGER section_attribute_note AFTER INSERT OR UPDATE OF status ON store.feature_link
-    FOR EACH ROW WHEN (NEW.relation IN ('same_as', 'split_into', 'part_of'))
+    FOR EACH ROW WHEN (NEW.relation IN ('same_as', 'split_into'))
+    EXECUTE FUNCTION store.section_attribute_note_link();
+CREATE TRIGGER section_attribute_note_gone AFTER DELETE ON store.feature_link
+    FOR EACH ROW WHEN (OLD.relation IN ('same_as', 'split_into'))
     EXECUTE FUNCTION store.section_attribute_note_link();
 
 -- The sections whose rows a feature's claims reach: the feature itself if a section, and
@@ -257,18 +275,23 @@ BEGIN
     IF touched IS NULL THEN
         RETURN NULL;
     END IF;
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'claims and links are written at READ COMMITTED, not %: what store keeps of each section is rebuilt from what has committed',
+            upper(current_setting('transaction_isolation'));
+    END IF;
     -- Wait for our turn before reading anything, so two writes that reach the same section
     -- are rebuilt one after the other and the second sees the first's claims.
     PERFORM store.section_attribute_turn();
-    -- every member of a line whose own claims changed, and what takes their claims
-    sections := store.section_attribute_reach(touched || ARRAY(
-        SELECT l.from_feature_id FROM store.feature_link l
-        WHERE l.to_feature_id = ANY (touched) AND l.relation = 'part_of' AND l.status = 'confirmed'));
+    sections := store.section_attribute_reach(touched);
     PERFORM store.section_attribute_rebuild(sections);
     RETURN NULL;
 END $$;
 CREATE CONSTRAINT TRIGGER section_attribute_upkeep AFTER INSERT ON store.section_attribute_touched
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION store.section_attribute_upkeep();
+
+ALTER FUNCTION store.section_attribute_note(uuid[]) SECURITY DEFINER SET search_path = pg_catalog, store;
+ALTER FUNCTION store.section_attribute_upkeep() SECURITY DEFINER SET search_path = pg_catalog, store;
+ALTER FUNCTION store.section_attribute_rebuild(uuid[]) SECURITY DEFINER SET search_path = pg_catalog, store;
 
 -- Filled after the triggers exist, in the same transaction, so no write can land between
 -- the fill and the upkeep.
@@ -277,8 +300,11 @@ SELECT store.section_attribute_rebuild(NULL);
 -- migrate:down
 
 DROP TRIGGER section_attribute_note ON store.claim;
+DROP TRIGGER section_attribute_note_change ON store.claim;
 DROP TRIGGER section_attribute_note ON store.claim_citation;
+DROP TRIGGER section_attribute_note_change ON store.claim_citation;
 DROP TRIGGER section_attribute_note ON store.feature_link;
+DROP TRIGGER section_attribute_note_gone ON store.feature_link;
 DROP TABLE store.section_attribute_touched;
 DROP FUNCTION store.section_attribute_upkeep, store.section_attribute_reach, store.section_attribute_note_link,
               store.section_attribute_note_citation, store.section_attribute_note_claim,
@@ -286,3 +312,19 @@ DROP FUNCTION store.section_attribute_upkeep, store.section_attribute_reach, sto
 DROP FUNCTION store.section_attribute_rebuild, store.section_attribute_rows;
 DROP TABLE store.section_attribute;
 DROP FUNCTION store.section_attribute_kept, store.section_attribute_turn;
+
+CREATE OR REPLACE FUNCTION store.claim_scope_for(ids uuid[])
+RETURNS TABLE (section_id uuid, feature_id uuid)
+LANGUAGE sql STABLE AS $$
+    WITH RECURSIVE scope (section_id, feature_id, depth) AS (
+        SELECT s.feature_id, s.feature_id, 0 FROM store.section s
+        WHERE ids IS NULL OR s.feature_id IN (SELECT unnest(ids))
+        UNION
+        SELECT sc.section_id, l.from_feature_id, sc.depth + 1
+        FROM scope sc
+        JOIN store.feature_link l ON l.to_feature_id = sc.feature_id
+            AND l.relation IN ('same_as', 'split_into') AND l.status = 'confirmed'
+        WHERE sc.depth < 20
+    )
+    SELECT DISTINCT section_id, feature_id FROM scope
+$$;

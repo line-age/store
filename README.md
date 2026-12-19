@@ -89,7 +89,7 @@ Every write names an agent, or the database refuses it.
 | `GET /sections` | GeoJSON from `qgis.sections`, by bbox, date and network. With `include=summary` each row also carries the section's accepted claims (raw, newest first, its own and those through confirmed links), cited candidates per attribute, the years of the sheets that show it, once confirmed the year of the sheet that leaves it out, and `traced_by`: the person who asserted its current route (id and name; null for a tool). `has=attribute:value` (repeatable) keeps the sections with that value in what store keeps of them: a quantity in its base unit (`has=diameter:10` also finds 254 mm), with `at` only a value that may have held then, without it any value the section ever had. `sort=attribute`, or `sort=-attribute` for largest first, orders by each section's lowest value (with `at`, among those that may have held then), sections whose values disagree or with none last. A filter matches a section when any of its accepted values does, one that disagrees with another included; text is matched exactly; at most 10 filters |
 | `GET /features` | features in full: by `ids=a,b` (up to 200, in that order, an unknown id left out), or the features of a `network` or `kind` in id order |
 | `GET /features/{id}` | one feature with its claims, citations, reviews, links and dates; `inherited_claims` are the claims it has through confirmed links, each with `inherited_from` |
-| `GET /missing?attribute=diameter` | drawn sections with no accepted claim for an attribute, counting their line's name, owner and operator |
+| `GET /missing?attribute=diameter` | drawn sections with no accepted claim for an attribute |
 | `GET /links?status=proposed` | links waiting for a person; `network=` keeps those touching that network; each names who asserted it and their kind |
 
 OpenAPI docs are at `/docs` while it runs.
@@ -136,8 +136,7 @@ The views, if you want them directly: `qgis.sections` (time fields `time_start` 
 ## What store keeps of each section
 
 `store.section_attribute` has one row per accepted claim that describes a drawn section:
-its own, those it takes through confirmed `same_as` and `split_into`, and its line's name,
-owner and operator (a line's name or operator only when the section has none of its own).
+its own and those it takes through confirmed `same_as` and `split_into`.
 Each row has the value, the value in its attribute's base unit (`value_norm`: diameter in
 inches), when the source saw it (`seen`), when it may have held (`may_hold`), and whether
 another row disagrees (`conflict`). Store keeps it as claims and links change, and refuses
@@ -166,14 +165,8 @@ REPEATABLE READ or SERIALIZABLE that writes a claim or a link is refused at comm
 - `/sections`: `diameter` is a number in inches or null, no longer text such as `"10 in"`.
   Sizes that disagree give null with `diameter_conflict` true. A section whose only size
   has no unit gives null.
-- `/missing` no longer lists a section for `name`, `owner` or `operator` when its line
-  has one.
-- A diameter needs a unit, `in` or `mm`, and every quantity must be more than 0.
 - A section is in at most one line: a second confirmed `part_of` answers 409, and a
   confirmed `part_of` can be rejected.
-- The registry (`python -m lineage_model.attributes`): `units` is a map of unit to how
-  many make one base unit, `more_than` replaces `min_value`, `unit_factors` is gone, and
-  `from_line` is new.
 
 ## Tests
 

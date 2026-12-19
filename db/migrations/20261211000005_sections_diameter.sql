@@ -74,7 +74,7 @@ WITH all_rows AS MATERIALIZED (
            r.end_status, r.date_conflict, lo.line_id, d.diameter,
            (ca.feature_id IS NOT NULL) AS has_candidates,
            CASE WHEN d.diameter IS NOT NULL
-                THEN (SELECT base_unit FROM store.attribute WHERE key = 'diameter') END AS diameter_unit,
+                THEN store.base_unit('diameter') END AS diameter_unit,
            coalesce(d.diameter_conflict, false) AS diameter_conflict
     FROM rows r
     LEFT JOIN line_of lo ON lo.section_id = r.section_id

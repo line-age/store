@@ -428,18 +428,6 @@ def test_an_undated_operator_matches_any_year(api):
         assert s in found(api["ann"], has="operator:Undated Gas Co.", at=f"{year}-01-01")
 
 
-def test_a_lines_operator_finds_its_sections_without_their_own(api):
-    from test_section_attributes import fact, join, new_line
-    bare, own, ln = traced(api), traced(api), new_line(api["ann"])
-    join(api["ann"], bare, ln)
-    join(api["ann"], own, ln)
-    fact(api["ann"], ln, "operator", "Line Gas Co.")
-    fact(api["ann"], own, "operator", "Own Gas Co.")
-    listed = found(api["ann"], has="operator:Line Gas Co.")
-    assert bare in listed and own not in listed
-    assert own in found(api["ann"], has="operator:Own Gas Co.")
-
-
 def test_a_year_before_a_section_was_drawn_lists_it_never(api):
     from test_section_attributes import fact
     s = traced(api)                                          # drawn from 1937
@@ -505,25 +493,20 @@ def test_an_unknown_attribute_or_a_malformed_filter_is_refused(api, params, says
     assert says in r["detail"]
 
 
-def test_missing_counts_a_lines_value_and_otherwise_answers_as_before(api, sql):
+def test_missing_answers_as_before_and_does_not_count_a_lines_value(api, sql):
     from test_section_attributes import fact, join, new_line
     bare, piped, own, ln = traced(api), traced(api), traced(api), new_line(api["ann"])
     join(api["ann"], piped, ln)
     fact(api["ann"], ln, "operator", "Line Gas Co.")
     fact(api["ann"], own, "operator", "Own Gas Co.")
     missing = {r["section_id"] for r in api["ann"].get("/missing", attribute="operator", limit=10000)}
-    assert bare in missing and piped not in missing and own not in missing
-    # every other attribute: the drawn sections with no accepted claim of it in their scope
+    assert bare in missing and piped in missing and own not in missing
     for attribute in ("diameter", "owner", "status", "name", "route", "voltage"):
         before = {str(r["section_id"]) for r in sql.execute(
             """SELECT d.section_id FROM store.drawn_section d
                WHERE NOT EXISTS (SELECT 1 FROM store.claim_scope sc JOIN store.claim c ON c.feature_id = sc.feature_id
                                  WHERE sc.section_id = d.section_id AND c.attribute_key = %s
                                    AND c.status = 'accepted')""", (attribute,)).fetchall()}
-        if attribute in ("name", "owner", "operator"):
-            before -= {str(r["section_id"]) for r in sql.execute(
-                "SELECT section_id FROM store.section_line_for(NULL) sl JOIN store.claim c ON c.feature_id = sl.line_id "
-                "WHERE c.attribute_key = %s AND c.status = 'accepted'", (attribute,)).fetchall()}
         assert {r["section_id"] for r in api["ann"].get("/missing", attribute=attribute, limit=10000)} == before
 
 

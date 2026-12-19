@@ -12,7 +12,7 @@ from contextlib import contextmanager
 import psycopg
 import pytest
 from psycopg.rows import dict_row
-from test_section_attributes import fact, join, new_line, section, values
+from test_section_attributes import fact, section, values
 
 from lineage_store.db import STORE_AGENT
 
@@ -72,18 +72,6 @@ def test_two_sizes_written_at_once_both_disagree(api, sql, database_url):
     assert [r["conflict"] for r in rows] == [True, True]
 
 
-def test_a_membership_and_its_lines_operator_written_at_once(api, sql, database_url):
-    s, ln = section(api["ann"]), new_line(api["ann"])
-    k = fact(api["cite"], ln, "operator", "Acme Pipe Co.")            # waits as a candidate
-
-    def confirm(conn):
-        conn.execute("""INSERT INTO store.feature_link (from_feature_id, to_feature_id, relation, status, asserted_by)
-                        VALUES (%s, %s, 'part_of', 'confirmed', %s)""", (s, ln, STORE_AGENT))
-
-    race(database_url, confirm, lambda c: c.execute("UPDATE store.claim SET status = 'accepted' WHERE id = %s", (k,)))
-    assert values(sql, s, "operator") == ["Acme Pipe Co."]
-
-
 def test_a_merge_and_a_size_on_the_merged_section_written_at_once(api, sql, database_url):
     merged, kept_one, cite = section(api["ann"]), section(api["ann"]), citation(api["ann"])
 
@@ -94,47 +82,6 @@ def test_a_merge_and_a_size_on_the_merged_section_written_at_once(api, sql, data
     race(database_url, merge, lambda c: size(c, merged, 8, cite))
     assert values(sql, kept_one, "diameter") == ["8 in"]
     assert values(sql, merged, "diameter") == []
-
-
-def test_two_operators_on_a_line_and_its_member_at_once(api, sql, database_url):
-    """A line-wide write and one section's own write, either order."""
-    s, ln = section(api["ann"]), new_line(api["ann"])
-    join(api["ann"], s, ln)
-    on_line = fact(api["cite"], ln, "operator", "Acme Pipe Co.")
-    own = fact(api["cite"], s, "operator", "Delta Gas Co.")
-
-    def accept(k):
-        return lambda c: c.execute("UPDATE store.claim SET status = 'accepted' WHERE id = %s", (k,))
-
-    race(database_url, accept(on_line), accept(own))
-    assert values(sql, s, "operator") == ["Delta Gas Co."]
-
-
-def test_a_section_write_does_not_wait_on_a_write_open_on_its_line(api, sql, database_url):
-    """One connection names the line (which updates the line's label, holding its row)
-    and stays open; a write on a member section commits meanwhile. Waiting on the line
-    here, while the line's own upkeep later needs the section, was a deadlock."""
-    s, ln = section(api["ann"]), new_line(api["ann"])
-    join(api["ann"], s, ln)
-    named = fact(api["cite"], ln, "name", "Example line")
-    own = fact(api["cite"], s, "operator", "Delta Gas Co.")
-    with connection(database_url) as line_writer:
-        line_writer.execute("UPDATE store.claim SET status = 'accepted' WHERE id = %s", (named,))
-        done = threading.Event()
-
-        def section_writer():
-            with connection(database_url) as conn:
-                conn.execute("UPDATE store.claim SET status = 'accepted' WHERE id = %s", (own,))
-                conn.commit()
-            done.set()
-
-        t = threading.Thread(target=section_writer)
-        t.start()
-        t.join(5)
-        assert done.is_set(), "the section's write waited on the line's open write"
-        line_writer.commit()
-    assert values(sql, s, "operator") == ["Delta Gas Co."]
-    assert values(sql, s, "name") == ["Example line"]
 
 
 def test_a_full_rebuild_and_a_write_take_turns(api, sql, database_url):
@@ -181,15 +128,6 @@ def test_a_candidate_moved_to_another_section_is_noted(api, database_url):
         conn.commit()
 
 
-def test_a_deleted_membership_takes_the_lines_operator_away(api, sql):
-    s, ln = section(api["ann"]), new_line(api["ann"])
-    join(api["ann"], s, ln)
-    fact(api["ann"], ln, "operator", "Line Gas Co.")
-    assert values(sql, s, "operator") == ["Line Gas Co."]
-    sql.execute("DELETE FROM store.feature_link WHERE from_feature_id = %s AND to_feature_id = %s", (s, ln))
-    assert values(sql, s, "operator") == []
-
-
 def test_a_citation_turned_into_a_maps_omission_makes_a_removal(api, sql):
     s = section(api["ann"])
     gone = fact(api["ann"], s, "status", "decommissioned")
@@ -226,3 +164,13 @@ def test_a_write_that_waits_too_long_for_its_turn_is_told_to_try_again(api, sql,
     assert values(sql, s, "owner") == []
     fact(api["ann"], s, "owner", "Waiting Gas Co.")
     assert values(sql, s, "owner") == ["Waiting Gas Co."]
+
+
+def test_a_deleted_merge_gives_the_claims_back(api, sql):
+    kept_one, merged = section(api["ann"]), section(api["ann"])
+    fact(api["ann"], merged, "operator", "Acme Pipe Co.")
+    sql.execute("""INSERT INTO store.feature_link (from_feature_id, to_feature_id, relation, status, asserted_by)
+                   VALUES (%s, %s, 'same_as', 'confirmed', %s)""", (merged, kept_one, STORE_AGENT))
+    assert values(sql, kept_one, "operator") == ["Acme Pipe Co."] and values(sql, merged, "operator") == []
+    sql.execute("DELETE FROM store.feature_link WHERE from_feature_id = %s", (merged,))
+    assert values(sql, kept_one, "operator") == [] and values(sql, merged, "operator") == ["Acme Pipe Co."]

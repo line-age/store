@@ -262,7 +262,7 @@ def features(conn: Connection, ids: list[uuid.UUID]) -> list[dict]:
 
 def missing(conn: Connection, attribute: str, network: str | None, limit: int) -> list[dict]:
     """Drawn sections with no accepted claim for `attribute`, counting claims they inherit
-    through confirmed links and, for name, owner and operator, their line's. What `review`
+    through confirmed links. What `review`
     filters on to see where the loop isn't done. Read from the rows store keeps of each
     section; a route, which those rows leave out, from the claims."""
     kept = conn.execute("SELECT 1 FROM store.attribute WHERE key = %s AND value_type <> 'geometry'",

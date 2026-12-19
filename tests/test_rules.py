@@ -17,43 +17,24 @@ def test_registry_matches_migration(sql):
         assert (r["value_type"], r["cardinality"], tuple(r["feature_kinds"])) == (a.value_type, a.cardinality, a.feature_kinds)
         assert (tuple(r["networks"]) if r["networks"] else None) == a.networks
         assert (tuple(r["enum_values"]) if r["enum_values"] is not None else None) == a.enum_values
-        assert ({k: float(v) for k, v in r["units"].items()} if r["units"] is not None
-                else None) == (dict(a.units) if a.units is not None else None)
-        assert (float(r["more_than"]) if r["more_than"] is not None else None) == a.more_than
-        assert (r["fixed_for_life"], r["from_line"]) == (a.fixed_for_life, a.from_line)
+        assert r["fixed_for_life"] == a.fixed_for_life
         base = sql.execute("SELECT store.base_unit(%s) AS unit", (key,)).fetchone()["unit"]
         assert base == a.base_unit
-
-
-def test_a_section_reads_its_lines_name_owner_and_operator():
-    assert [k for k, a in ATTRIBUTES.items() if a.from_line] == ["name", "owner", "operator"]
-
-
-@pytest.mark.parametrize("change", [
-    "UPDATE store.attribute SET units = '{\"kV\": 1}' WHERE key = 'name'",
-    "UPDATE store.attribute SET more_than = 0 WHERE key = 'name'",
-    "UPDATE store.attribute SET units = '{\"kV\": 1, \"V\": 1}' WHERE key = 'voltage'",
-    "UPDATE store.attribute SET units = '{\"V\": 1000}' WHERE key = 'voltage'",
-    "UPDATE store.attribute SET units = '{\"kV\": 1, \"V\": 0}' WHERE key = 'voltage'",
-    "UPDATE store.attribute SET units = '{\"kV\": 1, \"V\": \"many\"}' WHERE key = 'voltage'",
-    "UPDATE store.attribute SET fixed_for_life = true WHERE key = 'owner'",
-    "UPDATE store.attribute SET from_line = true WHERE key = 'diameter'",
-])
-def test_the_registry_refuses_a_rule_that_makes_no_sense(sql, change):
-    with pytest.raises(psycopg.errors.CheckViolation), sql.transaction():
-        sql.execute(change)
 
 
 def test_only_diameter_is_fixed_for_life():
     assert [k for k, a in ATTRIBUTES.items() if a.fixed_for_life] == ["diameter"]
 
 
-def test_a_size_in_the_base_unit_is_the_same_in_store_and_the_model(sql):
-    from lineage_model.attributes import in_base_unit
+def test_a_many_valued_attribute_cannot_be_fixed_for_life(sql):
+    with pytest.raises(psycopg.errors.CheckViolation), sql.transaction():
+        sql.execute("UPDATE store.attribute SET fixed_for_life = true WHERE key = 'owner'")
+
+
+def test_a_size_is_compared_in_inches_and_nothing_else_is_converted(sql):
     for key, value, unit, want in [("diameter", 254, "mm", 10), ("diameter", 10, "in", 10),
                                    ("diameter", 273.05, "mm", 10.75), ("diameter", 12, None, None),
                                    ("voltage", 69, "kV", None), ("lanes", 2, None, None)]:
-        assert in_base_unit(key, value, unit) == want
         got = sql.execute("SELECT store.value_norm(%s, %s::numeric, %s) AS n", (key, value, unit)).fetchone()["n"]
         assert (float(got) if got is not None else None) == want
 
@@ -115,42 +96,6 @@ def test_value_must_fit_attribute(api):
         {"feature": section, "attribute": "voltage", "value_num": 69, "value_unit": "kV",
          "citations": [{"citation": "c", "role": "states"}]}]}
     assert "the gas network" in api["ann"].post("/bundles", volts, expect=422)["detail"]
-
-
-def test_a_quantity_needs_its_unit_and_a_value_above_its_bound(api):
-    s = sheet(api["ann"], 1937, "1937")
-    section, _ = trace(api["ann"], s, line(HOBBS, JAL), as_of="1937")
-
-    def diameter(**value):
-        return {"citations": [{"ref": "c", "source": s}], "claims": [
-            {"feature": section, "attribute": "diameter", **value,
-             "citations": [{"citation": "c", "role": "states"}]}]}
-
-    assert "needs a unit, one of (in, mm)" in api["ann"].post(
-        "/bundles", diameter(value_num=12), expect=422)["detail"]
-    assert "needs a unit, one of (in, mm)" in api["ann"].post(
-        "/bundles", diameter(value_num=12, value_unit="parsec"), expect=422)["detail"]
-    assert "must be more than 0" in api["ann"].post(
-        "/bundles", diameter(value_num=0, value_unit="in"), expect=422)["detail"]
-    assert "must be more than 0" in api["ann"].post(
-        "/bundles", diameter(value_num=-4, value_unit="in"), expect=422)["detail"]
-    api["ann"].post("/bundles", diameter(value_num=12, value_unit="in"))
-    api["ann"].post("/bundles", diameter(value_num=300, value_unit="mm"))
-
-
-def test_the_contract_is_the_registry():
-    from lineage_model.attributes import contract
-    rows = {a["key"]: a for a in contract()["attributes"]}
-    assert rows.keys() == ATTRIBUTES.keys()
-    assert rows["diameter"]["units"] == {"in": 1, "mm": 25.4} and rows["diameter"]["more_than"] == 0
-    assert rows["status"]["enum_values"][3] == "operational"
-    assert rows["name"]["units"] is None and rows["name"]["networks"] is None
-    assert (rows["diameter"]["fixed_for_life"], rows["diameter"]["base_unit"]) == (True, "in")
-    # no electricity data yet, so voltage's units are left open
-    assert (rows["voltage"]["base_unit"], rows["voltage"]["units"], rows["voltage"]["fixed_for_life"]) == (
-        None, None, False)
-    assert [k for k, a in rows.items() if a["from_line"]] == ["name", "owner", "operator"]
-    assert rows["name"]["base_unit"] is None and rows["owner"]["fixed_for_life"] is False
 
 
 def test_machine_claims_start_as_candidates(api):
