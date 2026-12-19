@@ -87,6 +87,11 @@ def create_app(settings: Settings | None = None, authenticator: Authenticator | 
             return JSONResponse(status_code=409, content={"detail": "that section is already in a pipeline"})
         return JSONResponse(status_code=422, content={"detail": exc.diag.message_primary})
 
+    @app.exception_handler(psycopg.errors.LockNotAvailable)
+    async def _busy(_, exc):
+        return JSONResponse(status_code=503, headers={"Retry-After": "5"},
+                            content={"detail": "store is busy with another write; try again"})
+
     @app.exception_handler(psycopg.errors.IntegrityError)
     async def _integrity(_, exc):
         return JSONResponse(status_code=422, content={"detail": exc.diag.message_primary})

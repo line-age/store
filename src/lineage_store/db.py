@@ -9,6 +9,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 STORE_AGENT = uuid.UUID("00000000-0000-0000-0000-000000000001")
+WRITE_LOCK_WAIT = "10s"
 
 
 class Database:
@@ -31,7 +32,8 @@ class Database:
     def write(self, agent_id: uuid.UUID):
         """A transaction whose every write is attributed to `agent_id` by the audit trigger."""
         with self.pool.connection() as conn, conn.transaction():
-            conn.execute("SELECT set_config('lineage.agent_id', %s, true)", (str(agent_id),))
+            conn.execute("SELECT set_config('lineage.agent_id', %s, true), set_config('lock_timeout', %s, true)",
+                         (str(agent_id), WRITE_LOCK_WAIT))
             yield conn
 
     def close(self):

@@ -229,6 +229,34 @@ Sizes are compared and sorted in inches: 254 mm and 10 in are one size (`store.v
 to a thousandth; `store.base_unit` names the unit). No other quantity is converted yet;
 voltage, gauge and lanes are compared as written.
 
+### What store keeps of each section
+
+`store.section_attribute` is derived from the claims and links: one row per accepted claim
+that describes a drawn section. It has no history of its own and can always be made again
+(`lineage-store attributes rebuild`). A registry change (a changed cardinality) needs
+that rebuild; nothing else does.
+
+| Where a row comes from | Marked |
+| --- | --- |
+| The section's own accepted claims | |
+| Claims of a feature merged into it, or of the section it was split from (confirmed `same_as`, `split_into`) | `inherited` |
+
+A route gives no row, and neither does a claim on the section's line: a line's name, owner
+and operator are read from the line.
+
+| Column | Rule |
+| --- | --- |
+| `value_norm` | A diameter in inches. NULL for any other attribute, and for a size with no unit or one that is not converted |
+| `seen` | The dates the source speaks to. Unbounded when the claim has no dates |
+| `may_hold` | When the value might have held. Unbounded for a fixed-for-life attribute. For a one-valued attribute that can change, it ends when a different value was seen after it and starts when a different value was seen before it |
+| `conflict` | Many-valued: never. Fixed for life: another row has a different value. Otherwise: another row has a different value and their `seen` overlap |
+
+Two values are the same when their `value_norm` is equal, or, with none, when they are
+written the same. Text is compared exactly: case and spaces count. A size written with no
+unit has no `value_norm`: it disagrees with a
+different number and agrees with the same one, and the sections layer shows no diameter
+for a section whose only size is such a claim.
+
 `commodity` has no allowed values yet, so the store refuses every commodity claim. A
 feature's `network` already says what it carries in nearly every case; the attribute stays
 on the list so we can give it values when we need one. If we do, it is for

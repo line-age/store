@@ -115,3 +115,20 @@ class Api:
 @pytest.fixture(scope="session")
 def api(client, tokens):
     return {name: Api(client, tok) for name, tok in tokens.items()}
+
+
+DIFFERENCE = """SELECT count(*) AS n FROM (
+    (SELECT * FROM store.section_attribute EXCEPT ALL SELECT * FROM store.section_attribute_rows(NULL))
+    UNION ALL
+    (SELECT * FROM store.section_attribute_rows(NULL) EXCEPT ALL SELECT * FROM store.section_attribute)) d"""
+
+
+@pytest.fixture(autouse=True)
+def kept_rows_match_a_rebuild(request):
+    """After every test that writes, the section attributes store keeps are what working them
+    out again from the claims and links gives."""
+    sql = request.getfixturevalue("sql") if "database_url" in request.fixturenames else None
+    yield
+    if sql is None:
+        return
+    assert sql.execute(DIFFERENCE).fetchone()["n"] == 0, "store.section_attribute differs from a rebuild"
