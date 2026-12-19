@@ -18,6 +18,21 @@ from .auth import new_token
 from .config import Settings
 from .db import STORE_AGENT, Database
 
+REBUILD_AT_ONCE = 500
+
+
+def rebuild_attributes(db: Database) -> int:
+    with db.read() as conn:
+        ids = [r["id"] for r in conn.execute(
+            "SELECT feature_id AS id FROM store.section UNION SELECT section_id FROM store.section_attribute "
+            "ORDER BY 1").fetchall()]
+    rows = 0
+    for start in range(0, len(ids), REBUILD_AT_ONCE):
+        with db.write(STORE_AGENT) as conn:
+            rows += conn.execute("SELECT store.section_attribute_rebuild(%s) AS n",
+                                 (ids[start:start + REBUILD_AT_ONCE],)).fetchone()["n"]
+    return rows
+
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="lineage-store", description=__doc__,
@@ -71,6 +86,9 @@ def main(argv: list[str] | None = None) -> None:
 
     db = Database(Settings().database_url)
     try:
+        if args.cmd == "attributes":
+            print(f"rebuilt {rebuild_attributes(db)} section attribute rows")
+            return
         with db.write(STORE_AGENT) as conn:
             if args.cmd == "token" and args.tcmd == "create":
                 row = conn.execute("SELECT id, kind FROM store.agent WHERE kind = 'pipeline' AND name = %s",
@@ -98,9 +116,6 @@ def main(argv: list[str] | None = None) -> None:
                 cs = qgis.connection_string(args.host, args.port, args.dbname, args.user, args.password)
                 qgis.install(conn, cs, args.dbname)
                 print(f"installed QGIS project {qgis.PROJECT_NAME!r} in qgis.qgis_projects for {args.host}:{args.port}")
-            elif args.cmd == "attributes":
-                n = conn.execute("SELECT store.section_attribute_rebuild(NULL) AS n").fetchone()["n"]
-                print(f"rebuilt {n} section attribute rows")
             elif args.cmd == "agent":
                 agent_id, created = person(conn, args.github, args.name, args.email)
                 print(f"{'added' if created else 'updated'} @{args.github} -> agent {agent_id}")

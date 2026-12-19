@@ -164,26 +164,38 @@ def test_a_size_is_for_the_whole_life(api, sql):
     assert (r["seen_from"], r["seen_to"], r["from"], r["to"]) == (D(1950, 1, 1), D(1950, 12, 31), None, None)
 
 
-def test_a_size_without_a_unit_is_not_compared(api, sql):
-    """Written before units were required: it has no size in inches and disagrees with nothing."""
-    s = section(api["ann"])
-    fact(api["ann"], s, "diameter", 12, value_unit="in")
-    old = sql.execute("SELECT id FROM store.claim WHERE feature_id = %s AND attribute_key = 'diameter'",
-                      (s,)).fetchone()["id"]
+def unitless_size(sql, s, like, value):
     sql.execute("ALTER TABLE store.claim DISABLE TRIGGER claim_fits_attribute")
     try:
         with sql.transaction():
-            sql.execute("""INSERT INTO store.claim (feature_id, attribute_key, value_num, status, asserted_by)
-                           SELECT feature_id, attribute_key, 10, status, asserted_by FROM store.claim
-                           WHERE id = %s""", (old,))
+            new = sql.execute("""INSERT INTO store.claim (feature_id, attribute_key, value_num, status, asserted_by)
+                                 SELECT feature_id, attribute_key, %s, status, asserted_by FROM store.claim
+                                 WHERE id = %s RETURNING id""", (value, like)).fetchone()["id"]
             sql.execute("""INSERT INTO store.claim_citation (claim_id, citation_id, role)
-                           SELECT c.id, cc.citation_id, cc.role FROM store.claim c, store.claim_citation cc
-                           WHERE c.feature_id = %s AND c.value_unit IS NULL AND c.attribute_key = 'diameter'
-                             AND cc.claim_id = %s""", (s, old))
+                           SELECT %s, citation_id, role FROM store.claim_citation WHERE claim_id = %s""", (new, like))
     finally:
         sql.execute("ALTER TABLE store.claim ENABLE TRIGGER claim_fits_attribute")
+
+
+def size_claim(sql, s):
+    return sql.execute("SELECT id FROM store.claim WHERE feature_id = %s AND attribute_key = 'diameter'",
+                       (s,)).fetchone()["id"]
+
+
+def test_a_size_without_a_unit_disagrees_with_a_different_number(api, sql):
+    s = section(api["ann"])
+    fact(api["ann"], s, "diameter", 12, value_unit="in")
+    unitless_size(sql, s, size_claim(sql, s), 10)
     assert [(r["value"], r["norm"], r["conflict"]) for r in kept(sql, s, "diameter")] == [
-        ("10", None, False), ("12 in", 12, False)]
+        ("10", None, True), ("12 in", 12, True)]
+
+
+def test_a_size_without_a_unit_agrees_with_the_same_number(api, sql):
+    s = section(api["ann"])
+    fact(api["ann"], s, "diameter", 12, value_unit="in")
+    unitless_size(sql, s, size_claim(sql, s), 12)
+    assert [(r["value"], r["norm"], r["conflict"]) for r in kept(sql, s, "diameter")] == [
+        ("12", None, False), ("12 in", 12, False)]
 
 
 def test_two_owners_at_once_are_joint(api, sql):

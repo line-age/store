@@ -10,6 +10,7 @@ import time
 from contextlib import contextmanager
 
 import psycopg
+import pytest
 from psycopg.rows import dict_row
 from test_section_attributes import fact, join, new_line, section, values
 
@@ -142,3 +143,86 @@ def test_a_full_rebuild_and_a_write_take_turns(api, sql, database_url):
     race(database_url, lambda c: c.execute("SELECT store.section_attribute_rebuild(NULL)"),
          lambda c: c.execute("UPDATE store.claim SET status = 'rejected' WHERE id = %s", (k,)))
     assert values(sql, s, "operator") == []
+
+
+def noted(conn):
+    return conn.execute("SELECT count(*) AS n FROM store.section_attribute_touched "
+                        "WHERE txid = txid_current()").fetchone()["n"]
+
+
+def test_a_candidate_is_not_noted_and_an_accepted_claim_is(api, database_url):
+    s, cite = section(api["ann"]), citation(api["ann"])
+    with connection(database_url) as conn:
+        k = conn.execute("""INSERT INTO store.claim (feature_id, attribute_key, value_num, value_unit, status,
+                                                     asserted_by)
+                            VALUES (%s, 'diameter', 10, 'in', 'candidate', %s) RETURNING id""",
+                         (s, STORE_AGENT)).fetchone()["id"]
+        conn.execute("INSERT INTO store.claim_citation (claim_id, citation_id, role) VALUES (%s, %s, 'states')",
+                     (k, cite))
+        assert noted(conn) == 0
+        conn.execute("UPDATE store.claim SET status = 'rejected' WHERE id = %s", (k,))
+        assert noted(conn) == 0
+        size(conn, s, 12, cite)
+        assert noted(conn) == 1
+        conn.commit()
+
+
+def test_a_candidate_moved_to_another_section_is_noted(api, database_url):
+    s, other, cite = section(api["ann"]), section(api["ann"]), citation(api["ann"])
+    with connection(database_url) as conn:
+        k = conn.execute("""INSERT INTO store.claim (feature_id, attribute_key, value_num, value_unit, status,
+                                                     asserted_by)
+                            VALUES (%s, 'diameter', 10, 'in', 'candidate', %s) RETURNING id""",
+                         (s, STORE_AGENT)).fetchone()["id"]
+        conn.execute("INSERT INTO store.claim_citation (claim_id, citation_id, role) VALUES (%s, %s, 'states')",
+                     (k, cite))
+        conn.execute("UPDATE store.claim SET feature_id = %s WHERE id = %s", (other, k))
+        assert noted(conn) == 2
+        conn.commit()
+
+
+def test_a_deleted_membership_takes_the_lines_operator_away(api, sql):
+    s, ln = section(api["ann"]), new_line(api["ann"])
+    join(api["ann"], s, ln)
+    fact(api["ann"], ln, "operator", "Line Gas Co.")
+    assert values(sql, s, "operator") == ["Line Gas Co."]
+    sql.execute("DELETE FROM store.feature_link WHERE from_feature_id = %s AND to_feature_id = %s", (s, ln))
+    assert values(sql, s, "operator") == []
+
+
+def test_a_citation_turned_into_a_maps_omission_makes_a_removal(api, sql):
+    s = section(api["ann"])
+    gone = fact(api["ann"], s, "status", "decommissioned")
+    assert "decommissioned" in values(sql, s, "status")
+    sql.execute("UPDATE store.claim_citation SET role = 'map_omits' WHERE claim_id = %s", (gone,))
+    assert values(sql, s, None) == []
+    sql.execute("UPDATE store.claim_citation SET role = 'states' WHERE claim_id = %s", (gone,))
+    assert "decommissioned" in values(sql, s, "status")
+
+
+@pytest.mark.parametrize("level", ["REPEATABLE READ", "SERIALIZABLE"])
+def test_a_write_on_one_snapshot_is_refused(api, sql, database_url, level):
+    s, cite = section(api["ann"]), citation(api["ann"])
+    with connection(database_url) as conn:
+        conn.execute(f"SET TRANSACTION ISOLATION LEVEL {level}")
+        size(conn, s, 10, cite)
+        with pytest.raises(psycopg.errors.RaiseException, match="READ COMMITTED"):
+            conn.commit()
+    assert values(sql, s, "diameter") == []
+
+
+def test_a_write_that_waits_too_long_for_its_turn_is_told_to_try_again(api, sql, database_url, monkeypatch):
+    s = section(api["ann"])
+    monkeypatch.setattr("lineage_store.db.WRITE_LOCK_WAIT", "200ms")
+    with connection(database_url) as holder:
+        holder.execute("SELECT store.section_attribute_turn()")
+        r = api["ann"].c.post("/bundles", headers=api["ann"].h, json={
+            "sources": [{"ref": "j", "kind": "issue", "title": "made-up journal"}],
+            "citations": [{"ref": "c", "source": "j"}],
+            "claims": [{"feature": s, "attribute": "owner", "value_text": "Waiting Gas Co.",
+                        "citations": [{"citation": "c", "role": "states"}]}]})
+        assert r.status_code == 503 and r.headers["retry-after"] == "5"
+        holder.rollback()
+    assert values(sql, s, "owner") == []
+    fact(api["ann"], s, "owner", "Waiting Gas Co.")
+    assert values(sql, s, "owner") == ["Waiting Gas Co."]

@@ -3,6 +3,7 @@
 
 import datetime as dt
 import uuid
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
@@ -51,7 +52,10 @@ def _ids(text: str) -> list[uuid.UUID]:
     return ids
 
 
-def _parsed(parse, given):
+MAX_FILTERS = 10
+
+
+def _parsed[T](parse: Callable[[str], T], given: str) -> T:
     try:
         return parse(given)
     except ValueError as e:
@@ -95,6 +99,11 @@ def create_app(settings: Settings | None = None, authenticator: Authenticator | 
         if exc.diag.constraint_name == "feature_link_one_line":
             return JSONResponse(status_code=409, content={"detail": "that section is already in a pipeline"})
         return JSONResponse(status_code=422, content={"detail": exc.diag.message_primary})
+
+    @app.exception_handler(psycopg.errors.LockNotAvailable)
+    async def _busy(_, exc):
+        return JSONResponse(status_code=503, headers={"Retry-After": "5"},
+                            content={"detail": "store is busy with another write; try again"})
 
     @app.exception_handler(psycopg.errors.IntegrityError)
     async def _integrity(_, exc):
@@ -165,8 +174,12 @@ def create_app(settings: Settings | None = None, authenticator: Authenticator | 
                                      "that may have held then; without, any value the section ever had")] = None,
                      sort: Annotated[str | None, Query(
                          description="an attribute, or `-attribute` for largest first: by the section's lowest "
-                                     "value; sections whose values disagree, or with none, come last")] = None):
-        filters = [_parsed(AttributeFilter.parse, h) for h in has or ()]
+                                     "value, with `at` among those that may have held then; sections "
+                                     "whose values disagree, or with none, come last")] = None):
+        asked = list(dict.fromkeys(has or ()))
+        if len(asked) > MAX_FILTERS:
+            raise HTTPException(422, f"at most {MAX_FILTERS} filters at once")
+        filters = [_parsed(AttributeFilter.parse, h) for h in asked]
         order = _parsed(SectionSort.parse, sort) if sort else None
         with d.read() as conn:
             return reads.sections(conn, _bbox(bbox), at, network, limit, summary=include == "summary",
