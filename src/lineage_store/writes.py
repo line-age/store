@@ -63,6 +63,8 @@ def _asserter(conn: Connection, who: Principal, asserted_by: uuid.UUID | None) -
 # Bundles ------------------------------------------------------------------------------------
 
 def apply_bundle(conn: Connection, who: Principal, b: Bundle) -> BundleResult:
+    if b.reviews:
+        _person(who)
     ids: dict[str, uuid.UUID] = {}
     created: dict[str, bool] = {}
 
@@ -130,14 +132,15 @@ def apply_bundle(conn: Connection, who: Principal, b: Bundle) -> BundleResult:
         _remember(conn, c.external_key, "claim", rid)
         done(ref, rid, True)
 
-    if b.reviews:
-        _person(who)
     for r in b.reviews:
-        row = conn.execute("SELECT relation FROM store.feature_link WHERE id = %s", (r.link,)).fetchone()
+        row = conn.execute("SELECT relation, status FROM store.feature_link WHERE id = %s FOR UPDATE",
+                           (r.link,)).fetchone()
         if not row:
             raise HTTPException(404, f"no such link {r.link}")
         if row["relation"] != "part_of":
             raise HTTPException(422, "a bundle decides only part_of links; use POST /links/{id}/reviews")
+        if row["status"] == {"confirm": "confirmed", "reject": "rejected"}[r.verdict]:
+            continue
         review_link(conn, who, r.link, LinkReviewIn(verdict=r.verdict, note=r.note))
 
     for i, link in enumerate(b.links):

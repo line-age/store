@@ -8,6 +8,7 @@ import json
 import re
 import uuid
 from collections import defaultdict
+from collections.abc import Sequence
 
 from lineage_model import ATTRIBUTES, AttributeFilter, SectionSort
 from psycopg import Connection
@@ -28,7 +29,7 @@ def _number(attribute: str) -> str:
 
 def sections(conn: Connection, bbox: tuple[float, float, float, float] | None, at: dt.date | None,
              network: str | None, limit: int, summary: bool = False,
-             filters: list[AttributeFilter] = (), sort: SectionSort | None = None) -> dict:
+             filters: Sequence[AttributeFilter] = (), sort: SectionSort | None = None) -> dict:
     """The drawn rows of `qgis.sections`. With `summary`, each row also carries what
     `section_summaries` says of its section; a section drawn as several rows (a proposed
     cut) says it on each.
@@ -54,10 +55,12 @@ def sections(conn: Connection, bbox: tuple[float, float, float, float] | None, a
     order, order_args = "row_id", []
     if sort:
         value = _number(sort.attribute) if sort.numeric else "sa.value_text"
+        held = " AND sa.may_hold @> %s::date" if at else ""
         order = (f"""(SELECT CASE WHEN bool_or(sa.conflict) THEN NULL ELSE min({value}) END
-                      FROM store.section_attribute sa WHERE sa.section_id = s.section_id AND sa.attribute_key = %s)
+                      FROM store.section_attribute sa
+                      WHERE sa.section_id = s.section_id AND sa.attribute_key = %s{held})
                      {"DESC" if sort.descending else "ASC"} NULLS LAST, row_id""")
-        order_args = [sort.attribute]
+        order_args = [sort.attribute, *([at] if at else [])]
     sql = ("SELECT ST_AsGeoJSON(geom) AS geometry, row_id, section_id, label, network, existed_from, existed_to, "
            "time_start, time_end, end_status, date_conflict, line_id, diameter, has_candidates, diameter_unit, "
            "diameter_conflict FROM qgis.sections s"

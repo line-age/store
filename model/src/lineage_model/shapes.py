@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -233,7 +234,18 @@ class AttributeFilter(BaseModel):
     `diameter:10` also finds 254 mm. With `at`, only values that may have held then."""
     attribute: str
     text: str | None = None
-    number: float | None = None
+    number: Decimal | None = None
+
+    @model_validator(mode="after")
+    def _one_value_of_the_attributes_kind(self) -> AttributeFilter:
+        a = _filterable(self.attribute)
+        if (self.number is None) == (self.text is None):
+            raise ValueError("a filter has a text or a number, not both and not neither")
+        if (a.value_type == "quantity") != (self.number is not None):
+            raise ValueError(f"{self.attribute} is {'a number' if a.value_type == 'quantity' else 'text'}")
+        if a.value_type == "enum" and self.text not in (a.enum_values or ()):
+            raise ValueError(f"{self.text} is not a value of {self.attribute} ({', '.join(a.enum_values or ())})")
+        return self
 
     @classmethod
     def parse(cls, given: str) -> AttributeFilter:
@@ -244,9 +256,13 @@ class AttributeFilter(BaseModel):
         if a.value_type != "quantity":
             return cls(attribute=key, text=value)
         try:
-            return cls(attribute=key, number=float(value))
-        except ValueError:
-            raise ValueError(f"{key} is a number{' in ' + a.base_unit if a.base_unit else ''}, not {value!r}") from None
+            number = Decimal(value)
+        except InvalidOperation:
+            number = None
+        if number is None or not number.is_finite():
+            unit = f", in {a.base_unit} and without the unit" if a.base_unit else ""
+            raise ValueError(f"{key} is a number{unit}, not {value!r}")
+        return cls(attribute=key, number=number)
 
 
 class SectionSort(BaseModel):
@@ -255,13 +271,19 @@ class SectionSort(BaseModel):
     that has none, comes last either way."""
     attribute: str
     descending: bool = False
-    numeric: bool = False
+
+    @model_validator(mode="after")
+    def _an_attribute_of_a_section(self) -> SectionSort:
+        _filterable(self.attribute)
+        return self
+
+    @property
+    def numeric(self) -> bool:
+        return ATTRIBUTES[self.attribute].value_type == "quantity"
 
     @classmethod
     def parse(cls, given: str) -> SectionSort:
-        key = given.removeprefix("-")
-        a = _filterable(key)
-        return cls(attribute=key, descending=given.startswith("-"), numeric=a.value_type == "quantity")
+        return cls(attribute=given.removeprefix("-"), descending=given.startswith("-"))
 
 
 class SectionRow(BaseModel):

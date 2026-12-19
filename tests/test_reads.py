@@ -547,3 +547,78 @@ def test_sorted_by_a_text_value_and_found_by_a_size_in_a_year(api):
     assert [s for s in found(api["ann"], network="water", sort="operator") if s in ours] == [a, b, none]
     fact(api["ann"], a, "diameter", 304.8, value_unit="mm")
     assert a in found(api["ann"], has="diameter:12", at="1990-01-01")   # a size holds for the whole life
+
+
+def test_sorted_by_the_operator_that_may_have_held_that_year(api):
+    from test_section_attributes import fact
+    changed, steady = (traced(api, network="water") for _ in range(2))
+    for s in (changed, steady):
+        fact(api["ann"], s, "status", "operational", began("1925"))
+    fact(api["ann"], changed, "operator", "Alder Water Co.", by("1937"))
+    fact(api["ann"], changed, "operator", "Cedar Water Co.", by("1945"))
+    fact(api["ann"], steady, "operator", "Birch Water Co.", by("1937"))
+    ours = [changed, steady]
+
+    def order(**params):
+        return [s for s in found(api["ann"], network="water", **params) if s in ours]
+
+    assert order(sort="operator") == [changed, steady]
+    assert order(sort="operator", at="1930-06-01") == [changed, steady]
+    assert order(sort="operator", at="1950-06-01") == [steady, changed]
+    assert order(sort="-operator", at="1950-06-01") == [changed, steady]
+    assert order(sort="operator", has="operator:Cedar Water Co.", at="1950-06-01") == [changed]
+
+
+def test_a_filter_twice_is_one_and_more_than_ten_are_refused(api):
+    from test_section_attributes import fact
+    s = traced(api)
+    fact(api["ann"], s, "owner", "Repeated Gas Co.")
+    assert s in found(api["ann"], has=["owner:Repeated Gas Co."] * 30)
+    r = api["ann"].get("/sections", expect=422, has=[f"owner:Gas Co. {i}" for i in range(11)])
+    assert "at most 10 filters" in r["detail"]
+
+
+def test_a_value_with_a_colon_is_found_whole(api):
+    from test_section_attributes import fact
+    s = traced(api)
+    fact(api["ann"], s, "owner", "Acme: West Gas Co.")
+    assert found(api["ann"], has="owner:Acme: West Gas Co.") == [s]
+
+
+def test_a_size_given_exactly_is_found(api):
+    from test_section_attributes import fact
+    s = traced(api, network="water")
+    fact(api["ann"], s, "diameter", 273.05, value_unit="mm")
+    assert s in found(api["ann"], has="diameter:10.75") and s not in found(api["ann"], has="diameter:10.7")
+
+
+@pytest.mark.parametrize("params, why", [
+    ({"has": "status:working"}, "working is not a value of status"),
+    ({"has": "diameter:nan"}, "diameter is a number"),
+    ({"has": "diameter:inf"}, "diameter is a number"),
+    ({"has": "diameter:10 in"}, "in in and without the unit"),
+    ({"has": "voltage:high"}, "voltage is a number, not"),
+    ({"has": "operator:"}, "attribute:value"),
+    ({"has": ":Acme"}, "no attribute"),
+    ({"has": "Diameter:10"}, "no attribute Diameter"),
+    ({"has": "station_kind:pump"}, "no attribute station_kind on a section"),
+    ({"has": "route:x"}, "route cannot be"),
+    ({"sort": "-"}, "no attribute"),
+])
+def test_a_filter_or_sort_store_cannot_read_is_refused(api, params, why):
+    assert why in api["ann"].get("/sections", expect=422, **params)["detail"]
+
+
+def test_a_filter_and_a_sort_hold_their_own_rules():
+    from decimal import Decimal
+
+    from lineage_model import AttributeFilter, SectionSort
+    assert AttributeFilter.parse("diameter:10").number == Decimal("10")
+    assert SectionSort(attribute="diameter").numeric and not SectionSort(attribute="name").numeric
+    for wrong in ({"attribute": "name"}, {"attribute": "name", "text": "a", "number": 1},
+                  {"attribute": "name", "number": 1}, {"attribute": "diameter", "text": "wide"},
+                  {"attribute": "colour", "text": "red"}):
+        with pytest.raises(ValueError):
+            AttributeFilter(**wrong)
+    with pytest.raises(ValueError):
+        SectionSort(attribute="route")

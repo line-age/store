@@ -206,3 +206,58 @@ def test_label_follows_the_accepted_name(api, sql):
         "feature": ln, "attribute": "name", "value_text": "Example system",
         "start_earliest": "1948-01-01", "citations": [{"citation": cite, "role": "states"}]}]})
     assert label(ln) == "Example system"
+
+
+def test_a_move_sent_twice_is_done_once(api, sql):
+    s, a, b = section(api["ann"]), new_line(api["ann"]), new_line(api["ann"])
+    api["ann"].post("/bundles", {"links": [{"from": s, "to": a, "relation": "part_of", "status": "confirmed"}]})
+    move = {"reviews": [{"link": link_id(sql, s, a), "verdict": "reject"}],
+            "links": [{"from": s, "to": b, "relation": "part_of", "status": "confirmed",
+                       "external_key": {"system": "test", "key": f"move-{s}"}}]}
+    api["ann"].post("/bundles", move)
+    api["ann"].post("/bundles", move)
+    assert links_of(sql, s) == {a: "rejected", b: "confirmed"}
+    assert sql.execute("SELECT count(*) AS n FROM store.review WHERE link_id = %s",
+                       (link_id(sql, s, a),)).fetchone()["n"] == 1
+
+
+def test_a_proposed_line_confirmed_twice_is_confirmed_once(api, sql):
+    s = section(api["ann"])
+    out = api["trace"].post("/bundles", {
+        "features": [{"ref": "ln", "kind": "line", "network": "gas"}],
+        "links": [{"ref": "l", "from": s, "to": "ln", "relation": "part_of", "score": 0.8}]})
+    confirm = {"reviews": [{"link": str(out["ids"]["l"]), "verdict": "confirm"}]}
+    api["ann"].post("/bundles", confirm)
+    api["ann"].post("/bundles", confirm)
+    assert links_of(sql, s) == {str(out["ids"]["ln"]): "confirmed"}
+    assert sql.execute("SELECT count(*) AS n FROM store.review WHERE link_id = %s",
+                       (out["ids"]["l"],)).fetchone()["n"] == 1
+
+
+def test_a_tools_bundle_with_a_review_writes_nothing(api, sql):
+    s, ln = section(api["ann"]), new_line(api["ann"])
+    out = api["trace"].post("/bundles", {"links": [{"ref": "l", "from": s, "to": ln, "relation": "part_of"}]})
+    before = sql.execute("SELECT count(*) AS n FROM store.feature").fetchone()["n"]
+    for verdict in ("confirm", "reject"):
+        api["trace"].post("/bundles", {
+            "features": [{"ref": "extra", "kind": "line", "network": "gas"}],
+            "reviews": [{"link": str(out["ids"]["l"]), "verdict": verdict}]}, expect=403)
+    assert sql.execute("SELECT count(*) AS n FROM store.feature").fetchone()["n"] == before
+    assert links_of(sql, s) == {ln: "proposed"}
+
+
+def test_a_tools_proposed_name_leaves_a_lines_label(api, sql):
+    ln = str(api["ann"].post("/bundles", {"features": [
+        {"ref": "line", "kind": "line", "network": "gas", "label": "Working title"}]})["ids"]["line"])
+
+    def label():
+        return sql.execute("SELECT label FROM store.feature WHERE id = %s", (ln,)).fetchone()["label"]
+
+    proposed = api["trace"].post("/bundles", {
+        "sources": [{"ref": "j", "kind": "issue", "title": "made-up journal"}],
+        "citations": [{"ref": "c", "source": "j"}],
+        "claims": [{"ref": "k", "feature": ln, "attribute": "name", "value_text": "Proposed Line",
+                    "citations": [{"citation": "c", "role": "states"}]}]})["ids"]["k"]
+    assert label() == "Working title"
+    api["ann"].post(f"/claims/{proposed}/reviews", {"verdict": "accept"})
+    assert label() == "Proposed Line"
