@@ -11,12 +11,16 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from .attributes import ATTRIBUTES, Attribute
+
 __all__ = [
     "AgentIn",
+    "AttributeFilter",
     "Bundle",
     "BundleResult",
     "CitationIn",
@@ -36,6 +40,8 @@ __all__ = [
     "LinkStatus",
     "Network",
     "ReplacementIn",
+    "SectionRow",
+    "SectionSort",
     "SourceIn",
     "SourceKind",
 ]
@@ -127,11 +133,22 @@ class LinkIn(_Row):
     model_config = {"populate_by_name": True}
 
 
+class BundleReviewIn(BaseModel):
+    """A person's decision on an existing `part_of` link, made in a bundle so that a move
+    (reject the old membership, confirm the new) or a whole proposed line is one call."""
+
+    link: uuid.UUID
+    verdict: Literal["confirm", "reject"]
+    note: str | None = None
+
+
 class Bundle(BaseModel):
     sources: list[SourceIn] = []
     citations: list[CitationIn] = []
     features: list[FeatureIn] = []
     claims: list[ClaimIn] = []
+    # Applied after the claims and before the links, in the same transaction; a person only.
+    reviews: list[BundleReviewIn] = []
     links: list[LinkIn] = []
 
 
@@ -197,3 +214,92 @@ class CitationRequestDone(BaseModel):
     status: Literal["done", "failed"]
     run: dict[str, Any] | None = None
     error: str | None = None
+
+
+# Reads ------------------------------------------------------------------------------------
+
+
+def _filterable(key: str) -> Attribute:
+    a = ATTRIBUTES.get(key)
+    if a is None or "section" not in a.feature_kinds:
+        raise ValueError(f"no attribute {key} on a section")
+    if a.value_type == "geometry":
+        raise ValueError(f"{key} cannot be filtered or sorted by")
+    return a
+
+
+class AttributeFilter(BaseModel):
+    """`/sections?has=attribute:value`: sections with that value, from store's kept rows. A
+    quantity is a number in its attribute's base unit (diameter in inches), so
+    `diameter:10` also finds 254 mm. With `at`, only values that may have held then."""
+    attribute: str
+    text: str | None = None
+    number: Decimal | None = None
+
+    @model_validator(mode="after")
+    def _one_value_of_the_attributes_kind(self) -> AttributeFilter:
+        a = _filterable(self.attribute)
+        if (self.number is None) == (self.text is None):
+            raise ValueError("a filter has a text or a number, not both and not neither")
+        if (a.value_type == "quantity") != (self.number is not None):
+            raise ValueError(f"{self.attribute} is {'a number' if a.value_type == 'quantity' else 'text'}")
+        if a.value_type == "enum" and self.text not in (a.enum_values or ()):
+            raise ValueError(f"{self.text} is not a value of {self.attribute} ({', '.join(a.enum_values or ())})")
+        return self
+
+    @classmethod
+    def parse(cls, given: str) -> AttributeFilter:
+        key, sep, value = given.partition(":")
+        if not sep or not value:
+            raise ValueError(f"a filter is attribute:value, not {given!r}")
+        a = _filterable(key)
+        if a.value_type != "quantity":
+            return cls(attribute=key, text=value)
+        try:
+            number = Decimal(value)
+        except InvalidOperation:
+            number = None
+        if number is None or not number.is_finite():
+            unit = f", in {a.base_unit} and without the unit" if a.base_unit else ""
+            raise ValueError(f"{key} is a number{unit}, not {value!r}")
+        return cls(attribute=key, number=number)
+
+
+class SectionSort(BaseModel):
+    """`/sections?sort=attribute`, or `-attribute` for largest first: by the section's
+    lowest value (in its base unit for a quantity); a section whose values disagree, or
+    that has none, comes last either way."""
+    attribute: str
+    descending: bool = False
+
+    @model_validator(mode="after")
+    def _an_attribute_of_a_section(self) -> SectionSort:
+        _filterable(self.attribute)
+        return self
+
+    @property
+    def numeric(self) -> bool:
+        return ATTRIBUTES[self.attribute].value_type == "quantity"
+
+    @classmethod
+    def parse(cls, given: str) -> SectionSort:
+        return cls(attribute=given.removeprefix("-"), descending=given.startswith("-"))
+
+
+class SectionRow(BaseModel):
+    """The properties of one `/sections` feature, as `qgis.sections` has them."""
+    row_id: uuid.UUID
+    section_id: uuid.UUID
+    label: str | None
+    network: str
+    existed_from: str | None
+    existed_to: str | None
+    time_start: dt.date | None
+    time_end: dt.date | None
+    end_status: Literal["confirmed", "proposed"] | None
+    date_conflict: bool
+    line_id: uuid.UUID | None
+    diameter: float | None           # inches, whatever unit the sources gave; None when they disagree
+    diameter_unit: str | None        # the unit `diameter` is in
+    diameter_conflict: bool          # two accepted sizes disagree
+    has_candidates: bool

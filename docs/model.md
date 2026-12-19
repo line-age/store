@@ -7,11 +7,13 @@ here first, then in a new migration.
 
 - **A feature is an identity, nothing more.** Lines, sections, stations, nodes and edges are
   rows with an id. Everything a source says about one is a claim.
-- **There are no fixed attributes.** Name, operator, commodity, route and diameter can all
-  change. "Fixed" only means we have seen one value so far.
-- **Cardinality is per instant, not over all time.** `diameter` is `one`: at most one value
+- **Almost nothing is fixed.** Name, operator, commodity and route can all change. The one
+  exception the registry marks is `diameter` (`fixed_for_life`): a pipe relaid at a new size
+  is a new section, so a section has one diameter for its whole life.
+- **Cardinality is per instant, not over all time.** `operator` is `one`: at most one value
   is true at any moment, but it can change in 1920. `serves` is `many`. Two `one` claims with
-  overlapping validity are a disagreement, and both are kept.
+  overlapping validity are a disagreement, and both are kept. Two different values of a
+  fixed-for-life attribute disagree whatever their dates.
 - **One citation supports many claims.** A trade-press passage stating a diameter, an
   operator and a new station is one citation and several claims.
 - **Facts and judgements are separate (I-0005).** Citations and the claims they support are
@@ -88,6 +90,7 @@ erDiagram
         text_arr feature_kinds
         text_arr networks
         text_arr enum_values "enum attributes"
+        boolean fixed_for_life "one value for a section's whole life"
     }
     CLAIM {
         uuid id PK
@@ -178,7 +181,7 @@ erDiagram
 | `same_as` | section | section | the same pipe, traced twice |
 | `overlaps` | section | section | a removal covers part of this section |
 | `split_into` | section | section | this section was cut into these pieces |
-| `part_of` | section | line | this section belongs to this line |
+| `part_of` | section | line | this section belongs to this line; at most one confirmed per section (see below) |
 | `parallel_to` | section | section | a second pipe beside this one, not the same pipe |
 
 Not drawn:
@@ -192,7 +195,13 @@ Not drawn:
   for importers) and **`AGENT_ROLE`** (a database role used from QGIS -> its person).
 - **Rules the database enforces:** a claim's value fits its attribute; a claim has a
   citation by commit time (I-0002); claims and links are never edited, only their status
-  moves; a link's ends are the feature kinds its relation allows.
+  moves; a link's ends are the feature kinds its relation allows; a section has at most
+  one confirmed `part_of`; a line's `label` is its accepted `name`.
+- **Membership is identity, not time** (settled 2026-11-15, scenarios case 9). A line is
+  the same pipe through its life; a sale or absorption into another system is a dated
+  `owner` or `operator` claim, not a new membership. So moving a section to another line,
+  or taking it out of one, is a correction: a person rejects the confirmed `part_of` and,
+  for a move, confirms the new one, in one bundle.
 
 ## Attributes (starting set)
 
@@ -205,12 +214,48 @@ Not drawn:
 | `status` | all | enum: proposed, permitted, under_construction, operational, maintenance, decommissioned | one |
 | `route` | section | geometry (LineString) | one |
 | `location` | station, node | geometry (Point) or place text | one |
-| `diameter` | section (pipelines) | quantity | one |
-| `voltage` | section (electric) | quantity | one |
-| `gauge`, `lanes` | section (road, rail) | quantity | one |
+| `diameter` | section (pipelines) | quantity, in `in` or `mm`, above 0 | one |
+| `voltage` | section (electric) | quantity, above 0 | one |
+| `gauge`, `lanes` | section (road, rail) | quantity, above 0 | one |
 | `station_kind` | station | enum: pump, compressor, substation, terminal, intake, delivery | one |
 | `serves` | station | feature (section) | many |
 | `flow_direction` | edge | enum: forward, reverse, both (relative to from/to) | one |
+
+One more entry says how values compare. `fixed_for_life` marks an attribute a section has
+one value of for its whole life: only `diameter`. Two different diameters on one section
+disagree whatever their dates. An attribute cannot be both many-valued and fixed for life.
+
+Sizes are compared and sorted in inches: 254 mm and 10 in are one size (`store.value_norm`,
+to a thousandth; `store.base_unit` names the unit). No other quantity is converted yet;
+voltage, gauge and lanes are compared as written.
+
+### What store keeps of each section
+
+`store.section_attribute` is derived from the claims and links: one row per accepted claim
+that describes a drawn section. It has no history of its own and can always be made again
+(`lineage-store attributes rebuild`). A registry change (a changed cardinality) needs
+that rebuild; nothing else does.
+
+| Where a row comes from | Marked |
+| --- | --- |
+| The section's own accepted claims | |
+| Claims of a feature merged into it, or of the section it was split from (confirmed `same_as`, `split_into`) | `inherited` |
+
+A route gives no row, and neither does a claim on the section's line: a line's name, owner
+and operator are read from the line.
+
+| Column | Rule |
+| --- | --- |
+| `value_norm` | A diameter in inches. NULL for any other attribute, and for a size with no unit or one that is not converted |
+| `seen` | The dates the source speaks to. Unbounded when the claim has no dates |
+| `may_hold` | When the value might have held. Unbounded for a fixed-for-life attribute. For a one-valued attribute that can change, it ends when a different value was seen after it and starts when a different value was seen before it |
+| `conflict` | Many-valued: never. Fixed for life: another row has a different value. Otherwise: another row has a different value and their `seen` overlap |
+
+Two values are the same when their `value_norm` is equal, or, with none, when they are
+written the same. Text is compared exactly: case and spaces count. A size written with no
+unit has no `value_norm`: it disagrees with a
+different number and agrees with the same one, and the sections layer shows no diameter
+for a section whose only size is such a claim.
 
 `commodity` has no allowed values yet, so the store refuses every commodity claim. A
 feature's `network` already says what it carries in nearly every case; the attribute stays
@@ -238,8 +283,9 @@ claims, each linked to that citation:
 | station ST1 | `station_kind` | pump | from 1920-10 |
 | station ST1 | `serves` | S1 | from 1920-10 |
 
-An earlier citation supports S1 `diameter` 6 in for 1898..1920. The two don't conflict
-because their intervals don't overlap.
+An earlier citation supports S1 `operator` Baz Pipe Co. for 1898..1920. The two don't
+conflict because their intervals don't overlap. An earlier `diameter` of 6 in on S1 would
+conflict with the 20 in whatever its dates: the relaid pipe is a new section.
 
 ## The research partner's columns
 
@@ -260,10 +306,6 @@ because their intervals don't overlap.
 
 ## Open
 
-- **Section to line membership** is a `part_of` link (settled in scenarios, case 9):
-  proposed and confirmed like any other link, optionally cited. A section that moves to
-  another line (a sale, absorption into another system) gets a new link; whether links
-  need validity dates for that is still open.
 - **Directionality through junctions** (flow from edge A may continue to B but not C). Not
   modeled yet; probably a turn table on `NODE`.
 - **Nodes and I-0007.** Nodes are recorded only where a source shows one. An edge whose ends

@@ -3,6 +3,7 @@
 
 import datetime as dt
 import uuid
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
@@ -12,6 +13,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, Response
 from lineage_model import (
     AgentIn,
+    AttributeFilter,
     Bundle,
     BundleResult,
     CitationRequestDone,
@@ -19,6 +21,7 @@ from lineage_model import (
     ClaimReviewIn,
     FeatureKind,
     LinkReviewIn,
+    SectionSort,
 )
 
 from . import reads, writes
@@ -47,6 +50,16 @@ def _ids(text: str) -> list[uuid.UUID]:
     if not 1 <= len(ids) <= MAX_FEATURES:
         raise HTTPException(422, f"ask for 1 to {MAX_FEATURES} features at once")
     return ids
+
+
+MAX_FILTERS = 10
+
+
+def _parsed[T](parse: Callable[[str], T], given: str) -> T:
+    try:
+        return parse(given)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
 
 
 def create_app(settings: Settings | None = None, authenticator: Authenticator | None = None) -> FastAPI:
@@ -80,6 +93,17 @@ def create_app(settings: Settings | None = None, authenticator: Authenticator | 
     @app.exception_handler(psycopg.errors.RaiseException)
     async def _rule(_, exc):  # a rule the database enforces (triggers)
         return JSONResponse(status_code=422, content={"detail": exc.diag.message_primary})
+
+    @app.exception_handler(psycopg.errors.UniqueViolation)
+    async def _unique(_, exc):
+        if exc.diag.constraint_name == "feature_link_one_line":
+            return JSONResponse(status_code=409, content={"detail": "that section is already in a pipeline"})
+        return JSONResponse(status_code=422, content={"detail": exc.diag.message_primary})
+
+    @app.exception_handler(psycopg.errors.LockNotAvailable)
+    async def _busy(_, exc):
+        return JSONResponse(status_code=503, headers={"Retry-After": "5"},
+                            content={"detail": "store is busy with another write; try again"})
 
     @app.exception_handler(psycopg.errors.IntegrityError)
     async def _integrity(_, exc):
@@ -143,9 +167,23 @@ def create_app(settings: Settings | None = None, authenticator: Authenticator | 
                      network: str | None = None, limit: int = Query(1000, le=10000),
                      include: Annotated[Literal["summary"] | None, Query(
                          description="`summary`: each row also carries its section's accepted claims, "
-                                     "waiting candidates and the years it is shown")] = None):
+                                     "waiting candidates and the years it is shown")] = None,
+                     has: Annotated[list[str] | None, Query(
+                         description="`attribute:value`, repeatable; every one must hold. A quantity is a "
+                                     "number in its base unit (diameter in inches). With `at`, only values "
+                                     "that may have held then; without, any value the section ever had")] = None,
+                     sort: Annotated[str | None, Query(
+                         description="an attribute, or `-attribute` for largest first: by the section's lowest "
+                                     "value, with `at` among those that may have held then; sections "
+                                     "whose values disagree, or with none, come last")] = None):
+        asked = list(dict.fromkeys(has or ()))
+        if len(asked) > MAX_FILTERS:
+            raise HTTPException(422, f"at most {MAX_FILTERS} filters at once")
+        filters = [_parsed(AttributeFilter.parse, h) for h in asked]
+        order = _parsed(SectionSort.parse, sort) if sort else None
         with d.read() as conn:
-            return reads.sections(conn, _bbox(bbox), at, network, limit, summary=include == "summary")
+            return reads.sections(conn, _bbox(bbox), at, network, limit, summary=include == "summary",
+                                  filters=filters, sort=order)
 
     @app.get("/features")
     def get_features(w: Who, d: Db,
