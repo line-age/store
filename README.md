@@ -129,7 +129,8 @@ connects to the Compose database, so you can open it straight from the repo, cha
 QGIS and save it; `install` swaps in the real connection.
 
 The views, if you want them directly: `qgis.sections` (time fields `time_start` and
-`time_end`, key `row_id`), `qgis.removals`, `qgis.claims`, `qgis.proposed_links`, `qgis.lines`,
+`time_end`, key `row_id`; `diameter` in inches whatever unit the sources gave, with
+`diameter_unit`, and blank with `diameter_conflict` set when two accepted sizes disagree), `qgis.removals`, `qgis.claims`, `qgis.proposed_links`, `qgis.lines`,
 `qgis.rejected_traces`.
 
 ## What store keeps of each section
@@ -162,6 +163,9 @@ REPEATABLE READ or SERIALIZABLE that writes a claim or a link is refused at comm
 
 ### Upgrading from lineage-model 0.1
 
+- `/sections`: `diameter` is a number in inches or null, no longer text such as `"10 in"`.
+  Sizes that disagree give null with `diameter_conflict` true. A section whose only size
+  has no unit gives null.
 - A section is in at most one line: a second confirmed `part_of` answers 409, and a
   confirmed `part_of` can be rejected.
 

@@ -411,6 +411,20 @@
         </config>
       </editWidget>
     </field>
+    <field configurationFlags="0" name="diameter_unit">
+      <editWidget type="">
+        <config>
+          <Option/>
+        </config>
+      </editWidget>
+    </field>
+    <field configurationFlags="0" name="diameter_conflict">
+      <editWidget type="">
+        <config>
+          <Option/>
+        </config>
+      </editWidget>
+    </field>
   </fieldConfiguration>
   <aliases>
     <alias field="row_id" index="0" name=""/>
@@ -426,6 +440,8 @@
     <alias field="line_id" index="10" name=""/>
     <alias field="diameter" index="11" name=""/>
     <alias field="has_candidates" index="12" name=""/>
+    <alias field="diameter_unit" index="13" name=""/>
+    <alias field="diameter_conflict" index="14" name=""/>
   </aliases>
   <defaults>
     <default applyOnUpdate="0" expression="" field="row_id"/>
@@ -441,6 +457,8 @@
     <default applyOnUpdate="0" expression="" field="line_id"/>
     <default applyOnUpdate="0" expression="" field="diameter"/>
     <default applyOnUpdate="0" expression="" field="has_candidates"/>
+    <default applyOnUpdate="0" expression="" field="diameter_unit"/>
+    <default applyOnUpdate="0" expression="" field="diameter_conflict"/>
   </defaults>
   <constraints>
     <constraint constraints="3" exp_strength="0" field="row_id" notnull_strength="1" unique_strength="1"/>
@@ -456,6 +474,8 @@
     <constraint constraints="0" exp_strength="0" field="line_id" notnull_strength="0" unique_strength="0"/>
     <constraint constraints="0" exp_strength="0" field="diameter" notnull_strength="0" unique_strength="0"/>
     <constraint constraints="0" exp_strength="0" field="has_candidates" notnull_strength="0" unique_strength="0"/>
+    <constraint constraints="0" exp_strength="0" field="diameter_unit" notnull_strength="0" unique_strength="0"/>
+    <constraint constraints="0" exp_strength="0" field="diameter_conflict" notnull_strength="0" unique_strength="0"/>
   </constraints>
   <constraintExpressions>
     <constraint desc="" exp="" field="row_id"/>
@@ -471,6 +491,8 @@
     <constraint desc="" exp="" field="line_id"/>
     <constraint desc="" exp="" field="diameter"/>
     <constraint desc="" exp="" field="has_candidates"/>
+    <constraint desc="" exp="" field="diameter_unit"/>
+    <constraint desc="" exp="" field="diameter_conflict"/>
   </constraintExpressions>
   <expressionfields/>
   <attributeactions/>
