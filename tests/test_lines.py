@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import uuid
 
-from test_scenarios import HOBBS, JAL, SHEET_1937, line, sheet, trace
+from test_scenarios import HOBBS, JAL, MID, SHEET_1937, line, removal, sheet, trace
 
 KERMIT = (-103.093, 31.858)
 
@@ -119,6 +119,69 @@ def test_the_same_bundle_twice_makes_one_line(api, sql):
     again = api["ann"].post("/bundles", body)
     assert again["ids"] == first["ids"] and not any(again["created"].values())
     assert len(links_of(sql, s)) == 1
+
+
+# Which line a section is in -------------------------------------------------------------------
+
+def line_of(sql, section_id):
+    """The line `store.section_line_for` names for a section, after checking the map layer
+    names the same one."""
+    one = sql.execute("SELECT line_id FROM store.section_line_for(ARRAY[%s::uuid])", (section_id,)).fetchall()
+    layer = sql.execute("SELECT DISTINCT line_id FROM qgis.sections WHERE section_id = %s", (section_id,)).fetchall()
+    assert [r["line_id"] for r in one] == [r["line_id"] for r in layer if r["line_id"] is not None]
+    return str(one[0]["line_id"]) if one else None
+
+
+def join(api, s, ln, status="confirmed"):
+    api.post("/bundles", {"links": [{"from": s, "to": ln, "relation": "part_of", "status": status}]})
+
+
+def test_a_section_is_in_the_line_of_its_confirmed_membership(api, sql):
+    s, a = section(api["ann"]), new_line(api["ann"])
+    join(api["ann"], s, a)
+    assert line_of(sql, s) == a
+
+
+def test_a_proposed_membership_is_no_line(api, sql):
+    s, a = section(api["ann"]), new_line(api["ann"])
+    api["trace"].post("/bundles", {"links": [{"from": s, "to": a, "relation": "part_of", "score": 0.7}]})
+    assert line_of(sql, s) is None
+
+
+def test_a_merged_section_is_in_the_newest_line_of_its_scope(api, sql):
+    kept, merged, a, b = section(api["ann"]), section(api["ann"]), new_line(api["ann"]), new_line(api["ann"])
+    join(api["ann"], kept, a)
+    join(api["ann"], merged, b)                                   # the newer membership
+    link = api["trace"].post("/bundles", {"links": [{"ref": "l", "from": merged, "to": kept,
+                                                     "relation": "same_as", "score": 0.9}]})["ids"]["l"]
+    api["ann"].post(f"/links/{link}/reviews", {"verdict": "confirm"})
+    assert line_of(sql, kept) == b
+
+
+def test_a_split_piece_is_in_its_parents_line(api, sql):
+    s, a = section(api["ann"]), new_line(api["ann"])
+    join(api["ann"], s, a)
+    _, link = removal(api["ann"], line(MID, JAL), s, relation="overlaps", score=0.98)
+    out = api["bob"].post(f"/links/{link}/reviews", {"verdict": "confirm"})
+    assert line_of(sql, str(out["continuing_section_id"])) == a
+
+
+def test_a_moved_section_is_in_its_new_line(api, sql):
+    s, a, b = section(api["ann"]), new_line(api["ann"]), new_line(api["ann"])
+    join(api["ann"], s, a)
+    api["ann"].post("/bundles", {
+        "reviews": [{"link": link_id(sql, s, a), "verdict": "reject"}],
+        "links": [{"from": s, "to": b, "relation": "part_of", "status": "confirmed"}]})
+    assert line_of(sql, s) == b
+
+
+def test_the_line_of_every_section_is_the_layers(api, sql):
+    rows = sql.execute("SELECT section_id, line_id FROM store.section_line_for(NULL)").fetchall()
+    layer = sql.execute("SELECT DISTINCT section_id, line_id FROM qgis.sections WHERE line_id IS NOT NULL").fetchall()
+    drawn = {r["section_id"] for r in sql.execute("SELECT section_id FROM qgis.sections").fetchall()}
+    assert sorted((r["section_id"], r["line_id"]) for r in rows if r["section_id"] in drawn) == sorted(
+        (r["section_id"], r["line_id"]) for r in layer)
+    assert layer
 
 
 # A line's label -----------------------------------------------------------------------------
