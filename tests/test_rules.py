@@ -17,11 +17,31 @@ def test_registry_matches_migration(sql):
         assert (r["value_type"], r["cardinality"], tuple(r["feature_kinds"])) == (a.value_type, a.cardinality, a.feature_kinds)
         assert (tuple(r["networks"]) if r["networks"] else None) == a.networks
         assert (tuple(r["enum_values"]) if r["enum_values"] is not None else None) == a.enum_values
-        assert (tuple(r["units"]) if r["units"] is not None else None) == a.units
-        assert (float(r["min_value"]) if r["min_value"] is not None else None) == a.min_value
-        assert (r["fixed_for_life"], r["base_unit"]) == (a.fixed_for_life, a.base_unit)
-        assert ({k: float(v) for k, v in r["unit_factors"].items()} if r["unit_factors"] is not None
-                else None) == (dict(a.unit_factors) if a.unit_factors is not None else None)
+        assert ({k: float(v) for k, v in r["units"].items()} if r["units"] is not None
+                else None) == (dict(a.units) if a.units is not None else None)
+        assert (float(r["more_than"]) if r["more_than"] is not None else None) == a.more_than
+        assert (r["fixed_for_life"], r["from_line"]) == (a.fixed_for_life, a.from_line)
+        base = sql.execute("SELECT store.base_unit(%s) AS unit", (key,)).fetchone()["unit"]
+        assert base == a.base_unit
+
+
+def test_a_section_reads_its_lines_name_owner_and_operator():
+    assert [k for k, a in ATTRIBUTES.items() if a.from_line] == ["name", "owner", "operator"]
+
+
+@pytest.mark.parametrize("change", [
+    "UPDATE store.attribute SET units = '{\"kV\": 1}' WHERE key = 'name'",
+    "UPDATE store.attribute SET more_than = 0 WHERE key = 'name'",
+    "UPDATE store.attribute SET units = '{\"kV\": 1, \"V\": 1}' WHERE key = 'voltage'",
+    "UPDATE store.attribute SET units = '{\"V\": 1000}' WHERE key = 'voltage'",
+    "UPDATE store.attribute SET units = '{\"kV\": 1, \"V\": 0}' WHERE key = 'voltage'",
+    "UPDATE store.attribute SET units = '{\"kV\": 1, \"V\": \"many\"}' WHERE key = 'voltage'",
+    "UPDATE store.attribute SET fixed_for_life = true WHERE key = 'owner'",
+    "UPDATE store.attribute SET from_line = true WHERE key = 'diameter'",
+])
+def test_the_registry_refuses_a_rule_that_makes_no_sense(sql, change):
+    with pytest.raises(psycopg.errors.CheckViolation), sql.transaction():
+        sql.execute(change)
 
 
 def test_only_diameter_is_fixed_for_life():
@@ -122,14 +142,14 @@ def test_the_contract_is_the_registry():
     from lineage_model.attributes import contract
     rows = {a["key"]: a for a in contract()["attributes"]}
     assert rows.keys() == ATTRIBUTES.keys()
-    assert rows["diameter"]["units"] == ["in", "mm"] and rows["diameter"]["min_value"] == 0
+    assert rows["diameter"]["units"] == {"in": 1, "mm": 25.4} and rows["diameter"]["more_than"] == 0
     assert rows["status"]["enum_values"][3] == "operational"
     assert rows["name"]["units"] is None and rows["name"]["networks"] is None
     assert (rows["diameter"]["fixed_for_life"], rows["diameter"]["base_unit"]) == (True, "in")
-    assert rows["diameter"]["unit_factors"] == {"in": 1, "mm": 25.4}
     # no electricity data yet, so voltage's units are left open
-    assert (rows["voltage"]["base_unit"], rows["voltage"]["unit_factors"], rows["voltage"]["fixed_for_life"]) == (
+    assert (rows["voltage"]["base_unit"], rows["voltage"]["units"], rows["voltage"]["fixed_for_life"]) == (
         None, None, False)
+    assert [k for k, a in rows.items() if a["from_line"]] == ["name", "owner", "operator"]
     assert rows["name"]["base_unit"] is None and rows["owner"]["fixed_for_life"] is False
 
 
