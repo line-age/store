@@ -1,5 +1,5 @@
-"""The attribute registry (docs/model.md, "Attributes"). The first migration seeds the same
-rows; a test checks the two agree."""
+"""The attribute registry (docs/model.md, "Attributes"). The migrations seed the same rows;
+a test checks the two agree."""
 
 from __future__ import annotations
 
@@ -14,6 +14,10 @@ class Attribute:
     feature_kinds: tuple[str, ...]
     networks: tuple[str, ...] | None = None  # None: any
     enum_values: tuple[str, ...] | None = None
+    # True when a section has one value for its whole life: a pipe relaid at a new size is a
+    # new section. Two different values on one section then disagree whatever their dates.
+    fixed_for_life: bool = False
+    base_unit: str | None = None
 
 
 ATTRIBUTES: dict[str, Attribute] = {a.key: a for a in [
@@ -27,7 +31,8 @@ ATTRIBUTES: dict[str, Attribute] = {a.key: a for a in [
               ("proposed", "permitted", "under_construction", "operational", "maintenance", "decommissioned")),
     Attribute("route", "geometry", "one", ("section",)),
     Attribute("location", "geometry", "one", ("station", "node")),
-    Attribute("diameter", "quantity", "one", ("section",), ("gas", "oil", "refined", "water")),
+    Attribute("diameter", "quantity", "one", ("section",), ("gas", "oil", "refined", "water"),
+              fixed_for_life=True, base_unit="in"),
     Attribute("voltage", "quantity", "one", ("section",), ("electric",)),
     Attribute("gauge", "quantity", "one", ("section",), ("road",)),
     Attribute("lanes", "quantity", "one", ("section",), ("road",)),
@@ -36,3 +41,4 @@ ATTRIBUTES: dict[str, Attribute] = {a.key: a for a in [
     Attribute("serves", "feature", "many", ("station",)),
     Attribute("flow_direction", "enum", "one", ("edge",), None, ("forward", "reverse", "both")),
 ]}
+

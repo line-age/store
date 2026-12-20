@@ -8,7 +8,9 @@ import json
 import re
 import uuid
 from collections import defaultdict
+from collections.abc import Sequence
 
+from lineage_model import ATTRIBUTES, AttributeFilter, SectionSort
 from psycopg import Connection
 
 
@@ -20,11 +22,20 @@ def _feature_collection(rows: list[dict]) -> dict:
     return {"type": "FeatureCollection", "features": feats}
 
 
+def _number(attribute: str) -> str:
+    """A quantity compares in its base unit when it has one, else as given."""
+    return "sa.value_norm" if ATTRIBUTES[attribute].base_unit else "sa.value_num"
+
+
 def sections(conn: Connection, bbox: tuple[float, float, float, float] | None, at: dt.date | None,
-             network: str | None, limit: int, summary: bool = False) -> dict:
+             network: str | None, limit: int, summary: bool = False,
+             filters: Sequence[AttributeFilter] = (), sort: SectionSort | None = None) -> dict:
     """The drawn rows of `qgis.sections`. With `summary`, each row also carries what
     `section_summaries` says of its section; a section drawn as several rows (a proposed
-    cut) says it on each."""
+    cut) says it on each.
+
+    `filters` and `sort` read the rows store keeps of each section (store.section_attribute):
+    every filter must match one of them, and with `at` one that may have held then."""
     where, args = [], []
     if bbox:
         where.append("geom && ST_MakeEnvelope(%s, %s, %s, %s, 4326)")
@@ -35,10 +46,26 @@ def sections(conn: Connection, bbox: tuple[float, float, float, float] | None, a
     if network:
         where.append("network = %s")
         args.append(network)
+    for f in filters:
+        value = "sa.value_text = %s" if f.number is None else f"{_number(f.attribute)} = %s"
+        held = " AND sa.may_hold @> %s::date" if at else ""
+        where.append(f"""EXISTS (SELECT 1 FROM store.section_attribute sa WHERE sa.section_id = s.section_id
+                                 AND sa.attribute_key = %s AND {value}{held})""")
+        args += [f.attribute, f.text if f.number is None else f.number, *([at] if at else [])]
+    order, order_args = "row_id", []
+    if sort:
+        value = _number(sort.attribute) if sort.numeric else "sa.value_text"
+        held = " AND sa.may_hold @> %s::date" if at else ""
+        order = (f"""(SELECT CASE WHEN bool_or(sa.conflict) THEN NULL ELSE min({value}) END
+                      FROM store.section_attribute sa
+                      WHERE sa.section_id = s.section_id AND sa.attribute_key = %s{held})
+                     {"DESC" if sort.descending else "ASC"} NULLS LAST, row_id""")
+        order_args = [sort.attribute, *([at] if at else [])]
     sql = ("SELECT ST_AsGeoJSON(geom) AS geometry, row_id, section_id, label, network, existed_from, existed_to, "
-           "time_start, time_end, end_status, date_conflict, line_id, diameter, has_candidates FROM qgis.sections"
-           + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY row_id LIMIT %s")
-    rows = conn.execute(sql, [*args, limit]).fetchall()
+           "time_start, time_end, end_status, date_conflict, line_id, diameter, has_candidates, diameter_unit, "
+           "diameter_conflict FROM qgis.sections s"
+           + (" WHERE " + " AND ".join(where) if where else "") + f" ORDER BY {order} LIMIT %s")
+    rows = conn.execute(sql, [*args, *order_args, limit]).fetchall()
     if summary:
         # every drawn section is a feature, so each row has its summary
         about = section_summaries(conn, list({r["section_id"] for r in rows}))
@@ -235,7 +262,19 @@ def features(conn: Connection, ids: list[uuid.UUID]) -> list[dict]:
 
 def missing(conn: Connection, attribute: str, network: str | None, limit: int) -> list[dict]:
     """Drawn sections with no accepted claim for `attribute`, counting claims they inherit
-    through confirmed links. What `review` filters on to see where the loop isn't done."""
+    through confirmed links. What `review`
+    filters on to see where the loop isn't done. Read from the rows store keeps of each
+    section; a route, which those rows leave out, from the claims."""
+    kept = conn.execute("SELECT 1 FROM store.attribute WHERE key = %s AND value_type <> 'geometry'",
+                        (attribute,)).fetchone()
+    if kept:
+        return conn.execute(
+            """SELECT d.section_id, f.label, f.network FROM store.drawn_section d
+               JOIN store.feature f ON f.id = d.section_id
+               WHERE (%s::text IS NULL OR f.network = %s)
+                 AND NOT EXISTS (SELECT 1 FROM store.section_attribute sa
+                                 WHERE sa.section_id = d.section_id AND sa.attribute_key = %s)
+               ORDER BY d.section_id LIMIT %s""", (network, network, attribute, limit)).fetchall()
     return conn.execute(
         """SELECT d.section_id, f.label, f.network FROM store.drawn_section d
            JOIN store.feature f ON f.id = d.section_id

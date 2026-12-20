@@ -224,6 +224,38 @@ def test_case7_route_corrected(api, sql):
     assert len(rows(sql, section)) == 1
 
 
+def test_case8_the_line_changes_hands(api, sql):
+    s37 = sheet(api["ann"], 1937, SHEET_1937)
+    section, _ = trace(api["ann"], s37, line(HOBBS, JAL), as_of=SHEET_1937)
+    old, new = "New Mexico Gas & Oil Co.", "El Paso Natural Gas"
+    api["ann"].post("/bundles", {
+        "citations": [{"ref": "c", "source": s37, "locator": "lettered along the line"}],
+        "claims": [{"feature": section, "attribute": "owner", "value_text": old, **valid(by(SHEET_1937)),
+                    "citations": [{"citation": "c", "role": "map_shows"}]}]})
+    api["ann"].post("/bundles", {
+        "sources": [{"ref": "j", "kind": "issue", "title": "Oil & Gas Journal 1945 (made up)"}],
+        "citations": [{"ref": "c", "source": "j", "locator": "p. 40",
+                       "quote": "has acquired the Hobbs line, effective March 1"}],
+        "claims": [
+            {"feature": section, "attribute": "owner", "value_text": old, "valid_edtf": "../1945-03-01",
+             "end_earliest": "1945-03-01", "end_latest": "1945-03-01",
+             "citations": [{"citation": "c", "role": "states"}]},
+            {"feature": section, "attribute": "owner", "value_text": new, **valid(began("1945-03-01")),
+             "citations": [{"citation": "c", "role": "states"}]}]})
+    owners = sql.execute(
+        """SELECT value_text AS owner, lower(may_hold) AS since, upper(may_hold) - 1 AS until, conflict
+           FROM store.section_attribute WHERE section_id = %s AND attribute_key = 'owner'
+           ORDER BY value_text, upper(may_hold) NULLS LAST""", (section,)).fetchall()
+    day = dt.date(1945, 3, 1)
+    assert [(o["owner"], o["since"], o["until"]) for o in owners] == [
+        (new, day, None), (old, None, day), (old, None, None)]
+    assert not any(o["conflict"] for o in owners)
+    found = api["ann"].get("/sections", has=f"owner:{new}", at="1950-06-01")["features"]
+    assert [f["properties"]["section_id"] for f in found] == [section]
+    assert api["ann"].get("/sections", has=f"owner:{new}", at="1940-06-01")["features"] == []
+    assert len(rows(sql, section)) == 1
+
+
 def test_case9_line_membership(api, sql):
     section, _ = trace(api["ann"], sheet(api["ann"], 1937, SHEET_1937), line(HOBBS, JAL), as_of=SHEET_1937)
     r = api["ann"].post("/bundles", {

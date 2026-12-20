@@ -6,6 +6,7 @@
     lineage-store agent add --github jdoe --name "Jane Doe" --email jane@example.org
     lineage-store role map jdoe --github jdoe        # a QGIS database role -> that person's agent
     lineage-store qgis install --host db.example --port 5432   # the ready-made QGIS project
+    lineage-store attributes rebuild                # store.section_attribute, from the claims
 """
 
 from __future__ import annotations
@@ -16,6 +17,21 @@ import sys
 from .auth import new_token
 from .config import Settings
 from .db import STORE_AGENT, Database
+
+REBUILD_AT_ONCE = 500
+
+
+def rebuild_attributes(db: Database) -> int:
+    with db.read() as conn:
+        ids = [r["id"] for r in conn.execute(
+            "SELECT feature_id AS id FROM store.section UNION SELECT section_id FROM store.section_attribute "
+            "ORDER BY 1").fetchall()]
+    rows = 0
+    for start in range(0, len(ids), REBUILD_AT_ONCE):
+        with db.write(STORE_AGENT) as conn:
+            rows += conn.execute("SELECT store.section_attribute_rebuild(%s) AS n",
+                                 (ids[start:start + REBUILD_AT_ONCE],)).fetchone()["n"]
+    return rows
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -56,6 +72,10 @@ def main(argv: list[str] | None = None) -> None:
     qi.add_argument("--user", help="put a user in the project (local development only)")
     qi.add_argument("--password", help="put a password in the project (local development only)")
 
+    at = sub.add_parser("attributes", help="the section attributes store keeps").add_subparsers(
+        dest="atcmd", required=True)
+    at.add_parser("rebuild", help="work out every section's attribute rows again from the claims and links")
+
     args = ap.parse_args(argv)
     if args.cmd == "serve":
         import uvicorn
@@ -66,6 +86,9 @@ def main(argv: list[str] | None = None) -> None:
 
     db = Database(Settings().database_url)
     try:
+        if args.cmd == "attributes":
+            print(f"rebuilt {rebuild_attributes(db)} section attribute rows")
+            return
         with db.write(STORE_AGENT) as conn:
             if args.cmd == "token" and args.tcmd == "create":
                 row = conn.execute("SELECT id, kind FROM store.agent WHERE kind = 'pipeline' AND name = %s",
