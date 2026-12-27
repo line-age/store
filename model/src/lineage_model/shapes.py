@@ -142,12 +142,41 @@ class BundleReviewIn(BaseModel):
     note: str | None = None
 
 
+class ReplacementIn(BaseModel):
+    """The reviewer's own claim, for a `correct` verdict. Same feature and attribute as the
+    claim corrected; citations default to the corrected claim's."""
+    value_text: str | None = None
+    value_num: float | None = None
+    value_unit: str | None = None
+    value_geom: dict[str, Any] | None = None
+    value_feature: uuid.UUID | None = None
+    valid_edtf: str | None = None
+    start_earliest: dt.date | None = None
+    start_latest: dt.date | None = None
+    end_earliest: dt.date | None = None
+    end_latest: dt.date | None = None
+    citations: list[ClaimCitationIn] | None = None
+
+
+class BundleCorrectionIn(_Row):
+    """A person's correction of one accepted claim, made in a bundle so that sections joined
+    at a point are redrawn together. What the replacement leaves out is the corrected claim's:
+    its citations (roles and confidence with them), and its period when it gives no date at
+    all. `ref` and `external_key` name the new claim."""
+
+    claim: uuid.UUID
+    replacement: ReplacementIn
+    note: str | None = None
+
+
 class Bundle(BaseModel):
     sources: list[SourceIn] = []
     citations: list[CitationIn] = []
     features: list[FeatureIn] = []
     claims: list[ClaimIn] = []
-    # Applied after the claims and before the links, in the same transaction; a person only.
+    # Applied after the claims, all or none with the rest of the bundle; a person only.
+    corrections: list[BundleCorrectionIn] = []
+    # Applied after the corrections and before the links, in the same transaction; a person only.
     reviews: list[BundleReviewIn] = []
     links: list[LinkIn] = []
 
@@ -164,22 +193,6 @@ class AgentIn(BaseModel):
     email: str | None = None
     pipeline: str | None = None
     external_key: ExternalKey | None = None
-
-
-class ReplacementIn(BaseModel):
-    """The reviewer's own claim, for a `correct` verdict. Same feature and attribute as the
-    claim corrected; citations default to the corrected claim's."""
-    value_text: str | None = None
-    value_num: float | None = None
-    value_unit: str | None = None
-    value_geom: dict[str, Any] | None = None
-    value_feature: uuid.UUID | None = None
-    valid_edtf: str | None = None
-    start_earliest: dt.date | None = None
-    start_latest: dt.date | None = None
-    end_earliest: dt.date | None = None
-    end_latest: dt.date | None = None
-    citations: list[ClaimCitationIn] | None = None
 
 
 class ClaimReviewIn(BaseModel):

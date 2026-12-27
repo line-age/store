@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from lineage_model import (
     AgentIn,
     Bundle,
+    BundleCorrectionIn,
     BundleResult,
     CitationRequestDone,
     CitationRequestIn,
@@ -18,6 +19,7 @@ from lineage_model import (
     ClaimReviewIn,
     ExternalKey,
     LinkReviewIn,
+    ReplacementIn,
 )
 from psycopg import Connection
 
@@ -63,7 +65,7 @@ def _asserter(conn: Connection, who: Principal, asserted_by: uuid.UUID | None) -
 # Bundles ------------------------------------------------------------------------------------
 
 def apply_bundle(conn: Connection, who: Principal, b: Bundle) -> BundleResult:
-    if b.reviews:
+    if b.reviews or b.corrections:
         _person(who)
     ids: dict[str, uuid.UUID] = {}
     created: dict[str, bool] = {}
@@ -132,6 +134,19 @@ def apply_bundle(conn: Connection, who: Principal, b: Bundle) -> BundleResult:
         _remember(conn, c.external_key, "claim", rid)
         done(ref, rid, True)
 
+    # Locked in one order, so two bundles over the same claims wait instead of deadlocking.
+    conn.execute("SELECT 1 FROM store.claim WHERE id = ANY(%s) ORDER BY id FOR UPDATE",
+                 ([c.claim for c in b.corrections],))
+    for i, c in enumerate(b.corrections):
+        ref = ref_of(c, "corrections", i)
+        if (rid := _existing(conn, c.external_key, "claim")):
+            done(ref, rid, False)
+            continue
+        rid = review_claim(conn, who, c.claim, ClaimReviewIn(
+            verdict="correct", note=c.note, replacement=_completed(conn, c, resolve)))["replaced_by_claim_id"]
+        _remember(conn, c.external_key, "claim", rid)
+        done(ref, rid, True)
+
     for r in b.reviews:
         row = conn.execute("SELECT relation, status FROM store.feature_link WHERE id = %s FOR UPDATE",
                            (r.link,)).fetchone()
@@ -161,6 +176,24 @@ def apply_bundle(conn: Connection, who: Principal, b: Bundle) -> BundleResult:
         done(ref, rid, True)
 
     return BundleResult(ids=ids, created=created)
+
+
+PERIOD = ("valid_edtf", "start_earliest", "start_latest", "end_earliest", "end_latest")
+
+
+def _completed(conn: Connection, c: BundleCorrectionIn, resolve) -> ReplacementIn:
+    """The replacement with what it leaves out taken from the claim it corrects."""
+    rep = c.replacement
+    if rep.citations is None:
+        cites = conn.execute("SELECT citation_id::text AS citation, role, confidence FROM store.claim_citation "
+                             "WHERE claim_id = %s", (c.claim,)).fetchall()
+    else:
+        cites = [{**x.model_dump(), "citation": str(resolve(x.citation))} for x in rep.citations]
+    filled = {**rep.model_dump(), "citations": cites}
+    if all(filled[k] is None for k in PERIOD):
+        filled |= conn.execute(f"SELECT {', '.join(PERIOD)} FROM store.claim WHERE id = %s",
+                               (c.claim,)).fetchone() or {}
+    return ReplacementIn.model_validate(filled)
 
 
 def insert_claim(conn: Connection, who: Principal, c: ClaimIn, resolve) -> uuid.UUID:

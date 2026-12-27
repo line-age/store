@@ -330,7 +330,12 @@ source, right line, wrong value.
 
 One `REVIEW` row: `correct` on the first, `replaced_by_claim_id` = the second, which is
 cited to the same place on the 1937 sheet. Dates, owner and links hang off the section, not
-the route, so nothing else changes. The tracer's original stays in the rejected claim.
+the route, so nothing else changes. The tracer's original stays in the rejected claim, and
+the section still reads as traced by them.
+
+Where sections are drawn meeting at a point, moving that point moves an end of each. Their
+routes are corrected in one bundle (`corrections`): all of them, or none when any has been
+corrected by someone else since. Each correction is a row like the ones above.
 
 ## Not modelled: re-georeferencing a sheet
 
