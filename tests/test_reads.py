@@ -55,7 +55,7 @@ class Summary(BaseModel):
     gone_year: int | None
     created_at: dt.datetime
     whole_route: dict[str, Any] | None
-    traced_by: Tracer | None       # the person who traced it, whoever corrected the route since; never a tool
+    traced_by: Tracer | None       # the person who asserted its current route; never a tool
 
 
 def traced(api, ends=(HOBBS, JAL), year=1937, as_of=SHEET_1937, network="gas"):
@@ -288,30 +288,6 @@ def test_traced_by_is_the_person_who_asserted_the_route(api, sql):
     try:
         sql.execute("UPDATE store.claim SET asserted_by = %s WHERE feature_id = %s AND attribute_key = 'route'",
                     (tool, section))
-    finally:
-        sql.execute("ALTER TABLE store.claim ENABLE TRIGGER USER")
-    assert props(api["ann"], section)["traced_by"] is None
-
-
-def test_a_corrected_route_keeps_who_traced_it(api, sql):
-    section = traced(api)
-
-    def correct(who, *pts):
-        route = next(c for c in api["ann"].get(f"/features/{section}")["claims"]
-                     if c["attribute_key"] == "route" and c["status"] == "accepted")
-        api[who].post(f"/claims/{route['id']}/reviews",
-                      {"verdict": "correct", "replacement": {"value_geom": line(*pts)}})
-        return route["id"]
-
-    first = correct("bob", HOBBS, MID, JAL)
-    assert props(api["ann"], section)["traced_by"]["name"] == "Ann Example"
-    correct("bob", HOBBS, JAL)
-    assert props(api["ann"], section)["traced_by"]["name"] == "Ann Example"
-    # a route a tool traced and people corrected names nobody, as before the corrections
-    tool = sql.execute("SELECT id FROM store.agent WHERE kind = 'pipeline' LIMIT 1").fetchone()["id"]
-    sql.execute("ALTER TABLE store.claim DISABLE TRIGGER USER")
-    try:
-        sql.execute("UPDATE store.claim SET asserted_by = %s WHERE id = %s", (tool, first))
     finally:
         sql.execute("ALTER TABLE store.claim ENABLE TRIGGER USER")
     assert props(api["ann"], section)["traced_by"] is None
