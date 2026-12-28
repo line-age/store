@@ -177,6 +177,9 @@ def patch_sections(conn: Connection, who: Principal, p: SectionsPatch) -> Sectio
     claims = {c["id"]: c for c in conn.execute(
         "SELECT * FROM store.claim WHERE id = ANY(%s) ORDER BY id FOR UPDATE",
         ([s.replaces for s in p.sections],))}
+    drawn = {r["section_id"]: r["claim_id"] for r in conn.execute(
+        "SELECT section_id, claim_id FROM store.section_route JOIN store.drawn_section USING (section_id) "
+        "WHERE section_id = ANY(%s)", ([s.id for s in p.sections],))}
     out = []
     for s in p.sections:
         old = claims.get(s.replaces)
@@ -186,9 +189,14 @@ def patch_sections(conn: Connection, who: Principal, p: SectionsPatch) -> Sectio
             raise HTTPException(422, f"claim {s.replaces} is not a route of section {s.id}")
         claim = _existing(conn, s.external_key, "claim")
         if created := claim is None:
+            if drawn.get(s.id) != s.replaces:
+                raise HTTPException(409, f"section {s.id} has been changed since: {s.replaces} is not its route now")
             claim = review_claim(conn, who, s.replaces, ClaimReviewIn(
                 verdict="correct", note=s.note, replacement=_redrawn(conn, old, s.route)))["replaced_by_claim_id"]
             _remember(conn, s.external_key, "claim", claim)
+        elif not conn.execute("SELECT 1 FROM store.review WHERE claim_id = %s AND replaced_by_claim_id = %s",
+                              (s.replaces, claim)).fetchone():
+            raise HTTPException(409, f"external key {s.external_key.system}/{s.external_key.key} names another edit")
         out.append(SectionPatched(id=s.id, route_claim=claim, created=created))
     return SectionsPatched(sections=out)
 

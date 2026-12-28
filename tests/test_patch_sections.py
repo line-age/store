@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import uuid
 
-from test_scenarios import HOBBS, JAL, MID, SHEET_1937, line, rows, sheet, trace
+import pytest
+from test_scenarios import HOBBS, JAL, MID, SHEET_1937, line, removal, rows, sheet, trace
 
 EAST, WEST = (-103.0, 32.4), (-103.3, 32.4)
 MOVED = (-103.17, 32.41)
@@ -78,6 +79,52 @@ def test_the_same_edit_twice_is_made_once(api):
     assert [s["route_claim"] for s in again] == [s["route_claim"] for s in first]
     assert not any(s["created"] for s in again)
     assert [len(routes(api, i)) for i in sections] == [2, 2, 2]
+
+
+def test_a_newer_accepted_route_refuses_the_edit(api):
+    ends, sections, old = joined(api)
+    api["ann"].post("/bundles", {"claims": [
+        {"feature": sections[1], "attribute": "route", "value_geom": line(JAL, WEST),
+         "citations": [{"citation": old[1]["citations"][0]["id"], "role": "map_shows"}]}]})
+    api["bob"].patch("/sections", moved(ends, sections, old), expect=409)
+    assert [len(routes(api, i)) for i in sections] == [1, 2, 1]
+
+
+def test_a_section_cut_since_refuses_the_edit(api):
+    ends, sections, old = joined(api)
+    _, link = removal(api["ann"], line(HOBBS, (-103.15, 32.55)), sections[0], relation="overlaps")
+    api["ann"].post(f"/links/{link}/reviews", {"verdict": "confirm"})
+    api["bob"].patch("/sections", moved(ends, sections, old), expect=409)
+    assert [route(api, i)["id"] for i in sections] == [c["id"] for c in old]
+
+
+def test_an_external_key_names_one_edit(api):
+    ends, sections, old = joined(api)
+    shared = moved(ends, sections, old, key="shared")
+    for s in shared["sections"]:
+        s["external_key"]["key"] = "shared"
+    api["bob"].patch("/sections", shared, expect=409)
+    assert [route(api, i)["id"] for i in sections] == [c["id"] for c in old]
+    # nor is a key used again for a later edit
+    api["bob"].patch("/sections", moved(ends, sections, old, key="again"))
+    now = [route(api, i) for i in sections]
+    api["bob"].patch("/sections", moved(ends, sections, now, key="again"), expect=409)
+
+
+@pytest.mark.parametrize("bad", [
+    {"type": "Point", "coordinates": [-103.1, 32.4]},
+    {"type": "LineString", "coordinates": []},
+    {"type": "LineString", "coordinates": [[-103.1, 32.4]]},
+    {"type": "MultiLineString", "coordinates": []},
+    {"type": "MultiLineString", "coordinates": [[]]},
+    {"type": "LineString"},
+])
+def test_a_route_is_a_line(api, bad):
+    ends, sections, old = joined(api)
+    edit = moved(ends, sections, old)
+    edit["sections"][0]["route"] = bad
+    api["bob"].patch("/sections", edit, expect=422)
+    assert [route(api, i)["id"] for i in sections] == [c["id"] for c in old]
 
 
 def test_only_a_person_redraws(api):
