@@ -40,8 +40,12 @@ __all__ = [
     "LinkStatus",
     "Network",
     "ReplacementIn",
+    "SectionPatch",
+    "SectionPatched",
     "SectionRow",
     "SectionSort",
+    "SectionsPatch",
+    "SectionsPatched",
     "SourceIn",
     "SourceKind",
 ]
@@ -180,6 +184,45 @@ class ReplacementIn(BaseModel):
     end_earliest: dt.date | None = None
     end_latest: dt.date | None = None
     citations: list[ClaimCitationIn] | None = None
+
+
+class SectionPatch(BaseModel):
+    """One section's new route. `replaces` is the route claim it was drawn over: when that is no
+    longer the route drawn, someone else has changed the section since. `external_key` names the
+    new claim, so the same edit sent twice is made once."""
+    id: uuid.UUID
+    route: dict[str, Any]              # GeoJSON
+    replaces: uuid.UUID
+    note: str | None = None
+    external_key: ExternalKey | None = None
+
+    @model_validator(mode="after")
+    def _a_line(self) -> SectionPatch:
+        points = self.route.get("coordinates")
+        lines = {"LineString": [points], "MultiLineString": points}.get(self.route.get("type"))
+        if not lines or not isinstance(lines, list) or any(not isinstance(x, list) or len(x) < 2 for x in lines):
+            raise ValueError("a route is a LineString or a MultiLineString, each line with two points or more")
+        return self
+
+
+class SectionsPatch(BaseModel):
+    sections: list[SectionPatch] = Field(min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def _each_once(self) -> SectionsPatch:
+        if len({s.id for s in self.sections}) < len(self.sections):
+            raise ValueError("a section is given once")
+        return self
+
+
+class SectionPatched(BaseModel):
+    id: uuid.UUID
+    route_claim: uuid.UUID             # the accepted claim that holds the new route
+    created: bool                      # False when the external key matched an edit already made
+
+
+class SectionsPatched(BaseModel):
+    sections: list[SectionPatched]
 
 
 class ClaimReviewIn(BaseModel):

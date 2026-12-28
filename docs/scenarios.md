@@ -332,6 +332,10 @@ One `REVIEW` row: `correct` on the first, `replaced_by_claim_id` = the second, w
 cited to the same place on the 1937 sheet. Dates, owner and links hang off the section, not
 the route, so nothing else changes. The tracer's original stays in the rejected claim.
 
+Where sections are drawn meeting at a point, moving that point moves an end of each. Their
+routes are corrected in one call (`PATCH /sections`): all of them, or none when any has been
+changed by someone else since. Each correction is a row like the ones above.
+
 ## Not modelled: re-georeferencing a sheet
 
 Considered and dropped. If a sheet's georeferencing improves, the lines traced on it could

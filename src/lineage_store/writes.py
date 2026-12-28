@@ -18,6 +18,10 @@ from lineage_model import (
     ClaimReviewIn,
     ExternalKey,
     LinkReviewIn,
+    ReplacementIn,
+    SectionPatched,
+    SectionsPatch,
+    SectionsPatched,
 )
 from psycopg import Connection
 
@@ -161,6 +165,48 @@ def apply_bundle(conn: Connection, who: Principal, b: Bundle) -> BundleResult:
         done(ref, rid, True)
 
     return BundleResult(ids=ids, created=created)
+
+
+# Sections -----------------------------------------------------------------------------------
+
+def patch_sections(conn: Connection, who: Principal, p: SectionsPatch) -> SectionsPatched:
+    """Each section's route corrected, in one transaction: sections joined at a point are
+    redrawn together or not at all."""
+    _person(who)
+    # Locked in one order, so two edits of the same sections wait instead of deadlocking.
+    claims = {c["id"]: c for c in conn.execute(
+        "SELECT * FROM store.claim WHERE id = ANY(%s) ORDER BY id FOR UPDATE",
+        ([s.replaces for s in p.sections],))}
+    drawn = {r["section_id"]: r["claim_id"] for r in conn.execute(
+        "SELECT section_id, claim_id FROM store.section_route JOIN store.drawn_section USING (section_id) "
+        "WHERE section_id = ANY(%s)", ([s.id for s in p.sections],))}
+    out = []
+    for s in p.sections:
+        old = claims.get(s.replaces)
+        if not old:
+            raise HTTPException(404, f"no such claim: {s.replaces}")
+        if old["feature_id"] != s.id or old["attribute_key"] != "route":
+            raise HTTPException(422, f"claim {s.replaces} is not a route of section {s.id}")
+        claim = _existing(conn, s.external_key, "claim")
+        if created := claim is None:
+            if drawn.get(s.id) != s.replaces:
+                raise HTTPException(409, f"section {s.id} has been changed since: {s.replaces} is not its route now")
+            claim = review_claim(conn, who, s.replaces, ClaimReviewIn(
+                verdict="correct", note=s.note, replacement=_redrawn(conn, old, s.route)))["replaced_by_claim_id"]
+            _remember(conn, s.external_key, "claim", claim)
+        elif not conn.execute("SELECT 1 FROM store.review WHERE claim_id = %s AND replaced_by_claim_id = %s",
+                              (s.replaces, claim)).fetchone():
+            raise HTTPException(409, f"external key {s.external_key.system}/{s.external_key.key} names another edit")
+        out.append(SectionPatched(id=s.id, route_claim=claim, created=created))
+    return SectionsPatched(sections=out)
+
+
+def _redrawn(conn: Connection, old: dict, route: dict[str, Any]) -> ReplacementIn:
+    """The old route's citations and period, with the new line."""
+    period = {k: old[k] for k in ("valid_edtf", "start_earliest", "start_latest", "end_earliest", "end_latest")}
+    cites = conn.execute("SELECT citation_id::text AS citation, role, confidence FROM store.claim_citation "
+                         "WHERE claim_id = %s", (old["id"],)).fetchall()
+    return ReplacementIn(value_geom=route, citations=cites, **period)
 
 
 def insert_claim(conn: Connection, who: Principal, c: ClaimIn, resolve) -> uuid.UUID:

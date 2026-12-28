@@ -22,6 +22,8 @@ from lineage_model import (
     FeatureKind,
     LinkReviewIn,
     SectionSort,
+    SectionsPatch,
+    SectionsPatched,
 )
 
 from . import reads, writes
@@ -125,6 +127,12 @@ def create_app(settings: Settings | None = None, authenticator: Authenticator | 
     def post_bundle(b: Bundle, w: Who, d: Db):
         with d.write(w.agent_id) as conn:
             return writes.apply_bundle(conn, w, b)
+
+    @app.patch("/sections", response_model=SectionsPatched)
+    def patch_sections(p: SectionsPatch, w: Who, d: Db):
+        """Redraw one or more sections: all of them, or none."""
+        with d.write(w.agent_id) as conn:
+            return writes.patch_sections(conn, w, p)
 
     @app.post("/agents")
     def post_agent(a: AgentIn, w: Who, d: Db):

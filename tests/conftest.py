@@ -106,6 +106,11 @@ class Api:
         assert r.status_code == expect, r.text
         return r.json() if r.content else None
 
+    def patch(self, path, body, expect=200):
+        r = self.c.patch(path, json=body, headers=self.h)
+        assert r.status_code == expect, r.text
+        return r.json()
+
     def get(self, path, expect=200, **params):
         r = self.c.get(path, params=params, headers=self.h)
         assert r.status_code == expect, r.text
