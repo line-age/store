@@ -81,7 +81,8 @@ Every write names an agent, or the database refuses it.
 
 | | |
 | --- | --- |
-| `POST /bundles` | sources, citations, features, claims, `corrections` (a person's replacements of accepted claims, such as the routes of sections joined at a point; each keeps the citations it does not give, and the period when it gives no date), `reviews` (a person's decisions on existing `part_of` links) and links in one transaction, with local refs and optional external keys |
+| `POST /bundles` | sources, citations, features, claims, `reviews` (a person's decisions on existing `part_of` links) and links in one transaction, with local refs and optional external keys |
+| `PATCH /sections` | redraw one or more sections, all of them or none: `sections`, each with its `id`, its new `route` and the route claim it `replaces` (409 when someone has changed that one since). A person only; each new route keeps the old one's citations and period, and the old one stays as a rejected claim |
 | `POST /agents` | find or create an agent (importers) |
 | `POST /claims/{id}/reviews` | accept, reject, or correct with a replacement claim |
 | `POST /links/{id}/reviews` | confirm or reject; confirming `overlaps` splits the section; a confirmed `part_of` may be rejected (a correction) |

@@ -40,8 +40,12 @@ __all__ = [
     "LinkStatus",
     "Network",
     "ReplacementIn",
+    "SectionPatch",
+    "SectionPatched",
     "SectionRow",
     "SectionSort",
+    "SectionsPatch",
+    "SectionsPatched",
     "SourceIn",
     "SourceKind",
 ]
@@ -142,41 +146,12 @@ class BundleReviewIn(BaseModel):
     note: str | None = None
 
 
-class ReplacementIn(BaseModel):
-    """The reviewer's own claim, for a `correct` verdict. Same feature and attribute as the
-    claim corrected; citations default to the corrected claim's."""
-    value_text: str | None = None
-    value_num: float | None = None
-    value_unit: str | None = None
-    value_geom: dict[str, Any] | None = None
-    value_feature: uuid.UUID | None = None
-    valid_edtf: str | None = None
-    start_earliest: dt.date | None = None
-    start_latest: dt.date | None = None
-    end_earliest: dt.date | None = None
-    end_latest: dt.date | None = None
-    citations: list[ClaimCitationIn] | None = None
-
-
-class BundleCorrectionIn(_Row):
-    """A person's correction of one accepted claim, made in a bundle so that sections joined
-    at a point are redrawn together. What the replacement leaves out is the corrected claim's:
-    its citations (roles and confidence with them), and its period when it gives no date at
-    all. `ref` and `external_key` name the new claim."""
-
-    claim: uuid.UUID
-    replacement: ReplacementIn
-    note: str | None = None
-
-
 class Bundle(BaseModel):
     sources: list[SourceIn] = []
     citations: list[CitationIn] = []
     features: list[FeatureIn] = []
     claims: list[ClaimIn] = []
-    # Applied after the claims, all or none with the rest of the bundle; a person only.
-    corrections: list[BundleCorrectionIn] = []
-    # Applied after the corrections and before the links, in the same transaction; a person only.
+    # Applied after the claims and before the links, in the same transaction; a person only.
     reviews: list[BundleReviewIn] = []
     links: list[LinkIn] = []
 
@@ -193,6 +168,53 @@ class AgentIn(BaseModel):
     email: str | None = None
     pipeline: str | None = None
     external_key: ExternalKey | None = None
+
+
+class ReplacementIn(BaseModel):
+    """The reviewer's own claim, for a `correct` verdict. Same feature and attribute as the
+    claim corrected; citations default to the corrected claim's."""
+    value_text: str | None = None
+    value_num: float | None = None
+    value_unit: str | None = None
+    value_geom: dict[str, Any] | None = None
+    value_feature: uuid.UUID | None = None
+    valid_edtf: str | None = None
+    start_earliest: dt.date | None = None
+    start_latest: dt.date | None = None
+    end_earliest: dt.date | None = None
+    end_latest: dt.date | None = None
+    citations: list[ClaimCitationIn] | None = None
+
+
+class SectionPatch(BaseModel):
+    """One section's new route. `replaces` is the route claim it was drawn over: when that is no
+    longer the accepted one, someone else has changed the section since. `external_key` names the
+    new claim, so the same edit sent twice is made once."""
+    id: uuid.UUID
+    route: dict[str, Any]              # GeoJSON
+    replaces: uuid.UUID
+    note: str | None = None
+    external_key: ExternalKey | None = None
+
+
+class SectionsPatch(BaseModel):
+    sections: list[SectionPatch] = Field(min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def _each_once(self) -> SectionsPatch:
+        if len({s.id for s in self.sections}) < len(self.sections):
+            raise ValueError("a section is given once")
+        return self
+
+
+class SectionPatched(BaseModel):
+    id: uuid.UUID
+    route_claim: uuid.UUID             # the accepted claim that holds the new route
+    created: bool                      # False when the external key matched an edit already made
+
+
+class SectionsPatched(BaseModel):
+    sections: list[SectionPatched]
 
 
 class ClaimReviewIn(BaseModel):

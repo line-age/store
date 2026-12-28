@@ -334,7 +334,7 @@ the route, so nothing else changes. The tracer's original stays in the rejected 
 the section still reads as traced by them.
 
 Where sections are drawn meeting at a point, moving that point moves an end of each. Their
-routes are corrected in one bundle (`corrections`): all of them, or none when any has been
+routes are corrected in one call (`PATCH /sections`): all of them, or none when any has been
 corrected by someone else since. Each correction is a row like the ones above.
 
 ## Not modelled: re-georeferencing a sheet
